@@ -6,10 +6,14 @@
 //   0x00…0x03  speed of motor 1…4, int8 (sign = direction, 0 = stop); M5Stack's own library (M5-RoverC setSpeed,
 //              checked 15 Nov 2026) writes the four in one write from 0x00, each kept within −100…100 and sent as it is
 //   0x10…0x11  angle of servo 1…2, 0…180 (M5-RoverC setServoAngle: one byte at 0x10 + servo, read 15 Nov 2026)
-// The gripper is servo 1 (owner, 15 Nov 2026: «la pinza ora funziona?», «sì»). Only the two angles of M5Stack's own
-// example (examples/RunningRoverC: 90 and 10) are ever sent, so the servo is never pushed past what M5Stack itself
-// does. WHICH OF THE TWO OPENS IS A GUESS, to be seen on the real rover: swap GRIP.open and GRIP.closed if it is the
-// other way round. The servo holds its angle by itself; nothing has to be stopped afterwards.
+// The gripper is the rover's first servo (register 0x10: M5-RoverC setServoAngle(0, …), one byte as it is; owner,
+// 15 Nov 2026: «la pinza ora funziona?», «sì»). MEASURED ON THE REAL ROVER, 27 Nov 2026, one angle at a time from the
+// StickC (firmware/stickc/misura-pinza): LOW ANGLES OPEN, HIGH ANGLES CLOSE; 10 pushes the open gripper against its
+// stop, the fingers touch at 80 (owner: «si sono chiuse 80»); from the robot, 80 left them «non proprio tutta» closed
+// and the owner asked for 85 («mettiamo 85»). The rover's angle is not the 0–45° of the gripper's page (Unit Catch,
+// SG92R, «to prevent stalling that may cause the servo to burn out»): the whole travel is 15…85 here. So open 15,
+// «chiudi poco» 50, «chiudi tutto» 85, and never beyond GRIP_LIMIT (85).
+// Until then 30/20/10 (wrong way round) and then 15/30/40 (too little: the fingers hardly moved).
 // «Chiudi poco» (owner, 15 Nov 2026: «aggiungi chiudi poco e chiudi tutto», after «come capisce dimensione oggetto?»: it
 // does not, the gripper has no sensor): half way between the two, for an object too large for the full closing.
 // The rover has NO watchdog of its own: a speed stays until another one is written. So the robot stops it itself
@@ -27,37 +31,67 @@ const MOTORS=0x00;
 // Safety, the same spirit as the head (firmware.md): never faster than maxSpeed (% of full speed), never longer than
 // moveMs, then stopped by the robot. Not to be raised without the owner asking.
 export const ROVER_LIMITS={maxSpeed:50,moveMs:3000};
+// A start from still (owner, 27 Nov 2026: «il rover fa solo ronzii»): with the robot on it the wheels do not break
+// away below about 40 %, though once turning they go on slower. So a move from still begins for KICK.ms with its
+// strongest wheel at KICK.speed (the others in proportion, never beyond the limit), then at its own speed.
+// 40 again since the evening of 28 Nov 2026: 35 had been tried for a softer start («troppo scattoso») without a
+// measure, below the 40 % the wheels need with the robot on it; a turn that does not start leaves the head turned
+// away from the owner (mod.js K.COUNTER_TURN) and loses him. 38 since then (owner, 28 Nov 2026: «Metti a 38 la
+// spinta»; not measured: if the wheels only hum, the turn stops at once and the head goes back, rover-follow.js
+// `stalled`). ms 120 until 28 Nov 2026 («fallo girare in modo meno scattoso»), then 80, 60 since that evening (owner:
+// «Porta a 60ms»; not measured either).
+export const KICK={speed:38,ms:60};
 // A stop that the rover did not take (external review, 17 Nov 2026, R1) is tried again: ten times close together,
 // then once every two seconds, for as long as the zero has not been written. The rover has no watchdog of its own.
 export const STOP_RETRY={fastMs:100,fast:10,slowMs:2000};
 
 // A speed in %: whole numbers, −limit…limit, nothing that is not a number.
 export const clampSpeed=(value,limit=100)=>{const cap=Math.max(0,Math.min(100,Math.round(Number(limit)||0)));const v=Math.round(Number(value));return Number.isFinite(v)?Math.max(-cap,Math.min(cap,v)):0;};
-// The four wheels for a move: y forward, x sideways to the right, z turning on the spot (signs to be checked on the
+// The four wheels for a move: y forward, x sideways to the right, z turning on the spot, positive clockwise seen from above (checked on the
 // real rover). The same mixing as M5Stack's own library (M5-RoverC setSpeed): turning takes room from the rest, then
 // every wheel is kept within the limit.
 export function wheelSpeeds({x=0,y=0,z=0}={},limit=100){
   x=clampSpeed(x,limit);y=clampSpeed(y,limit);z=clampSpeed(z,limit);
   if(z){x=Math.trunc(x*(100-Math.abs(z))/100);y=Math.trunc(y*(100-Math.abs(z))/100);}
+  // Turning is the other way round from M5Stack's library on this rover (owner, 27 Nov 2026: the iPhone's stick to the
+  // right turned the robot anticlockwise, seen from above; following then turned away from the face and lost it).
+  z=-z;
   return [y+x-z,y-x+z,y-x-z,y+x+z].map(v=>clampSpeed(v,limit));
 }
 // One write: the first register, then the four speeds as int8, −100…100 as they are, exactly as M5Stack's library
 // (until 15 Nov 2026 they were scaled to −127…127, which made 30 % into 38 on the wire).
 export function motorMessage(speeds){return Uint8Array.from([MOTORS,...speeds.map(v=>clampSpeed(v)&0xff)]);}
 export const stopMessage=()=>Uint8Array.from([MOTORS,0,0,0,0]);
-export const GRIP={register:0x10,open:90,half:50,closed:10};
+// The angles: never beyond GRIP_LIMIT, where the fingers touch; low opens, high closes (measured, 27 Nov 2026).
+export const GRIP_LIMIT=85;
+export const GRIP={register:0x10,open:15,half:50,closed:85};
 // The gripper's moves by name, as the wheels' MOVES: what the voice and the iPhone may ask.
 export const GRIP_MOVES={gripOpen:'open',gripHalf:'half',gripClose:'closed'};
 export const gripMessage=name=>{const key=GRIP_MOVES[name];return key?Uint8Array.of(GRIP.register,GRIP[key]):null;};
 // Moves by name, at the given speed (%): what the menu and, one day, the voice may ask.
 export const MOVES={forward:{y:1},back:{y:-1},right:{x:1},left:{x:-1},turnRight:{z:1},turnLeft:{z:-1}};
 
+// Who answers on Port A (owner, 26 Nov 2026: the rover powered, its LED on, and «rover not found write failed» at
+// 0x38 while the distance sensor and the ENV III answered on the same hub): one byte read from every address
+// 0x08…0x77, and the addresses that acknowledge. Harmless for the units this robot uses: they all set their register
+// before every read (tof-wire.js, climate-wire.js), and the rover is only written to.
+export function scanBus({I2C,pins=ROVER_PINS,hz=ROVER_HZ,from=0x08,to=0x77}){
+  const answers=[];
+  for(let address=from;address<=to;address++){
+    let line;try{line=new I2C({...pins,hz,address,timeout:20});line.read(1);answers.push(address);}catch{}
+    try{line?.close();}catch{}
+  }
+  return answers;
+}
+
 // I2C: the host's embedded:io/i2c. timer: {set(fn,ms),clear(id)}. log(text): one line on the USB log.
-export function createRover({I2C,timer,log,pins=ROVER_PINS,hz=ROVER_HZ,limits=ROVER_LIMITS,allowForward=()=>true}){
-  let line,state='closed',moveTimer,failure,unstopped=false,advancing=false,retryTimer,retries=0;
+// kick: KICK for the real rover (mod.js); off unless given.
+export function createRover({I2C,timer,log,pins=ROVER_PINS,hz=ROVER_HZ,limits=ROVER_LIMITS,allowForward=()=>true,kick:start}){
+  let line,state='closed',moveTimer,kickTimer,failure,unstopped=false,advancing=false,retryTimer,retries=0;
   const say=text=>{try{log?.(`[robottino] rover ${text}\n`);}catch{}};
   const send=bytes=>{if(!line)return false;try{line.write(bytes);return true;}catch(error){failure=String(error?.message??error).slice(0,40);return false;}};
-  const halt=()=>{if(moveTimer!==undefined){timer.clear(moveTimer);moveTimer=undefined;}const ok=send(stopMessage());if(ok)advancing=false;return ok;};
+  const unkick=()=>{if(kickTimer!==undefined){timer.clear(kickTimer);kickTimer=undefined;}};
+  const halt=()=>{unkick();if(moveTimer!==undefined){timer.clear(moveTimer);moveTimer=undefined;}const ok=send(stopMessage());if(ok)advancing=false;return ok;};
   const shut=()=>{const old=line;line=undefined;try{old?.close();}catch{}};
   // The zero reached the rover: nothing is owed any more.
   const stopped=()=>{if(retryTimer!==undefined){timer.clear(retryTimer);retryTimer=undefined;}if(unstopped)say('stop confirmed');unstopped=false;advancing=false;retries=0;};
@@ -81,6 +115,10 @@ export function createRover({I2C,timer,log,pins=ROVER_PINS,hz=ROVER_HZ,limits=RO
       try{line=new I2C({...pins,hz,address:ROVER_ADDRESS,timeout:50});}
       catch(error){line=undefined;state='error';failure=String(error?.message??error).slice(0,40);say(`cannot open ${failure}`);return false;}
       if(!send(stopMessage())){shut();state='error';say(`not found ${failure??''}`);return false;}
+      // The gripper too (owner, 27 Nov 2026: «appena accendo il rover la pinza si apre sempre tutta», no hum): the rover
+      // puts its servo somewhere of its own at power-on; the open angle at once, so it always starts from a known place.
+      // A refused write here does not make the rover unusable.
+      send(gripMessage('gripOpen'));
       stopped();state='ready';say('ready');return true;
     },
     // A move for ms (at most limits.moveMs), then the robot stops it. false (and stopped) if the write failed.
@@ -88,8 +126,13 @@ export function createRover({I2C,timer,log,pins=ROVER_PINS,hz=ROVER_HZ,limits=RO
       if(state!=='ready')return false;
       if(Number(direction?.y)>0&&!allowForward()){if(!halt())fail();return false;}
       const time=Math.max(50,Math.min(limits.moveMs,Number(ms)||0));
+      const fromStill=moveTimer===undefined;
       if(moveTimer!==undefined){timer.clear(moveTimer);moveTimer=undefined;}
-      if(!send(motorMessage(wheelSpeeds(direction,limits.maxSpeed)))){fail();return false;}
+      unkick();
+      const wheels=wheelSpeeds(direction,limits.maxSpeed),top=Math.max(...wheels.map(Math.abs)),kick=Math.min(start?.speed??0,limits.maxSpeed);
+      const strong=start&&fromStill&&top>0&&top<kick?wheels.map(v=>Math.round(v*kick/top)):undefined;
+      if(!send(motorMessage(strong??wheels))){fail();return false;}
+      if(strong)kickTimer=timer.set(()=>{kickTimer=undefined;if(moveTimer!==undefined&&!send(motorMessage(wheels)))fail();},Math.min(start.ms,time));
       advancing=Number(direction?.y)>0;
       moveTimer=timer.set(()=>{moveTimer=undefined;if(!halt())fail();},time);
       return true;

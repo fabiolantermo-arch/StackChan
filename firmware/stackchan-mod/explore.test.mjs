@@ -4,20 +4,36 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Explore,EXPLORE as L,exploreCommand} from './explore.js';
 
-const half=()=>.5; // forward 3500 ms, turn 800, escape 1600; side: 0.5 is not below 0.5, so to the left
+const half=()=>.5; // forward 1700 ms, turn 500, escape 1100; side: 0.5 is not below 0.5, so to the left
 test('the opening phrase first, then forward, a turn always to the same side, a look, and again',()=>{
   const e=new Explore(L,half);e.start(0);
+  assert.deepEqual([L.forwardMs,L.turnMs,L.escapeMs],[[1200,2200],[300,700],[900,1300]],'short stretches (owner, 27 Nov 2026: «si sta muovendo troppo»)');
   assert.equal(e.step(100,{speaking:false}),undefined,'waiting for the opening words');
   e.step(1000,{speaking:true});
   assert.deepEqual(e.step(2500,{speaking:false}),{move:'forward',ms:L.moveMs},'said: off it goes');
   assert.equal(e.step(2700),undefined,'the same move: not given again so soon');
   assert.deepEqual(e.step(3000),{move:'forward',ms:L.moveMs},'given again while the stretch lasts');
-  assert.deepEqual(e.step(6000),{move:'turnLeft',ms:800+100>L.moveMs?L.moveMs:900},'3.5 s forward, then the turn');
-  assert.deepEqual(e.step(6800),{look:true},'turned: a look');
-  assert.equal(e.step(7000,{speaking:false}),undefined,'waiting for the words');
-  e.step(8000,{speaking:true});assert.equal(e.step(9000,{speaking:true}),undefined,'still talking: still');
-  assert.deepEqual(e.step(10000,{speaking:false}),{move:'forward',ms:L.moveMs},'said: on again');
-  assert.equal(e.step(13500).move,'turnLeft','the same side again');
+  assert.deepEqual(e.step(4200),{move:'turnLeft',ms:600},'1.7 s forward, then the turn');
+  assert.deepEqual(e.step(4700),{look:true},'turned: a look');
+  assert.equal(e.step(5000,{speaking:false}),undefined,'waiting for the words');
+  e.step(6000,{speaking:true});assert.equal(e.step(7000,{speaking:true}),undefined,'still talking: still');
+  assert.deepEqual(e.step(8000,{speaking:false}),{move:'forward',ms:L.moveMs},'said: on again');
+  assert.equal(e.step(9700).move,'turnLeft','the same side again');
+});
+test('the look waits for the description with the head still up (owner, 29 Nov 2026: «Deve iniziare a descriverlo con la testa alzata verso l\'oggetto»): told it is coming, it waits for the words; told nothing new, on at once',()=>{
+  const lookOf=()=>{const e=new Explore(L,half);e.start(0);e.step(L.openingMs);for(let t=L.openingMs;t<=20000;t+=100){if(e.step(t)?.look)break;}return e;};
+  assert.ok(L.lookWaitMs>=10000,'the model and the voice take more than 5 s: not on before');
+  // A description on its way: 9 s with no words yet is still waiting (it came down after 5 s before).
+  const e=lookOf(),at=e.lookFrom;assert.equal(e.step(at+3000),undefined);e.heard(true,at+7000);
+  assert.equal(e.step(at+9000,{speaking:false}),undefined,'the words are coming: still looking');
+  e.step(at+10000,{speaking:true});assert.equal(e.step(at+14000,{speaking:true}),undefined,'saying it: still looking');
+  assert.equal(e.step(at+15000,{speaking:false}).move,'forward','said: on');
+  // Told, and the words never begin: on after sayWaitMs.
+  const f=lookOf(),at2=f.lookFrom;f.heard(true,at2+4000);assert.equal(f.step(at2+4000+L.sayWaitMs-100),undefined);assert.equal(f.step(at2+4000+L.sayWaitMs).move,'forward');
+  // Nothing new: on at once.
+  const g=lookOf(),at3=g.lookFrom;g.heard(false,at3+4000);assert.equal(g.step(at3+4100).move,'forward');
+  // A word for no look (between two) changes nothing.
+  const k=new Explore(L,half);k.start(0);k.heard(false,100);assert.equal(k.told,undefined);
 });
 test('nothing said after a look: on after lookWaitMs; talking too long: on after lookMaxMs',()=>{
   const e=new Explore(L,half);e.start(0);e.step(L.openingMs);for(let t=L.openingMs;t<=20000;t+=100){const r=e.step(t);if(r?.look)break;}
@@ -73,4 +89,13 @@ test('rover stops alternate level, midway, high and back down, repeating after f
   }
   assert.deepEqual(pitches,[0,-25,-50,-25,0]);
   e.stop();e.start(100001);assert.equal(e.pitch,0,'a new exploration begins level');
+});
+
+test('the head also turns to the sides, in turn with the heights (owner, 29 Nov 2026: «deve anche girare la testa»)',()=>{
+  const e=new Explore(L,half),views=[];e.start(0);
+  for(let now=0;now<100000&&views.length<6;now+=100){
+    if(e.step(now)?.look)views.push([Math.round(e.yaw*180/Math.PI),Math.round(e.pitch*180/Math.PI)]);
+  }
+  assert.deepEqual(views,[[0,0],[35,-25],[-35,-50],[0,-25],[35,0],[-35,-25]]);
+  e.stop();e.start(100001);assert.equal(e.yaw,0,'a new exploration begins straight');
 });

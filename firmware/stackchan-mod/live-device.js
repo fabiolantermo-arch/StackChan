@@ -4,14 +4,16 @@ import Timer from 'timer';
 import Time from 'time';
 import AudioIn from 'embedded:io/audio/in';
 import AudioOut from 'embedded:io/audio/out';
-import {Container} from 'piu/MC';
+import {Container,Style} from 'piu/MC';
 import RuntimeBitmapPort from 'runtime-bitmap-port';
 import config from 'mc/config';
 import Bitmap from 'commodetto/Bitmap';
-import {DeviceCommands,screenPixels,pcmMouthLevel,cameraChunks,jpegFrame,jpegQuality,JPEG_HEAD,JPEG_QUALITY,pictureChunks,greyChunks,windowChunks,SMALL_PIECES,CAMERA_PIECE,CallPacker,encodeCallAudio,callAudioLength,decodeCallAudio} from 'robottino-live-wire';
+import {DeviceCommands,screenPixels,pcmMouthLevel,cameraChunks,jpegFrame,jpegQuality,JPEG_HEAD,JPEG_QUALITY,pictureChunks,jpegPictureChunks,PICTURE_HEAD,PICTURE_JPEG_QUALITY,greyChunks,windowChunks,SMALL_PIECES,CAMERA_PIECE,CallPacker,encodeCallAudio,callAudioLength,decodeCallAudio} from 'robottino-live-wire';
 import {FaceLock,FRAME_WIDTH,FRAME_HEIGHT,CAMERA_FOV} from 'robottino-tracker';
 import Modules from 'modules';
 import {k210View} from 'robottino-k210';
+import {mimicLook} from 'robottino-mimic-look';
+import {FIND,photoBand,captionLines} from 'robottino-find';
 
 // Face following. Until the iPhone has found the face: the whole 160×120 frame in grey (19.2 KB, five pieces), at
 // most every 150 ms. Once it has: an 80×60 image of the part of the frame where the face must be (4.8 KB, three
@@ -279,7 +281,7 @@ const selfScan=(pose,driftX,driftY,k210=false)=>{
 const SELF_QUICK=false,SELF_FAR=true,SELF_DEEP_PROBE_MS=4000,SELF_DEEP_EVERY_MS=1500;
 // 5 s (was 2, 14 Nov 2026, 19:25): on the card the owner sitting still is missed for one or two seconds again and
 // again, and found again by itself.
-const SELF_LOST_MS=5000;
+const SELF_LOST_MS=5000,SELF_THERE_MS=15000;
 // 14 Nov 2026: the step after a face that left by an edge is on again, two steps at most (owner, with the frames now
 // taken only with the head really still and the face found in every one of them: «se vado troppo in alto mi perde»;
 // the trail showed the face at the top of the picture, then nothing, and the small moves around go up 20° at most,
@@ -355,6 +357,9 @@ export function createLiveDevice(robot,hooks){
       // Just lost: it may come back. With the iPhone looking too, and blind as well for a few frames, it has gone.
       if(selfStep===0&&selfSeenAt!==undefined&&Time.delta(selfSeenAt)<(helper&&selfUnseen>=SELF_HELP_MISSES?SELF_LOST_HELPED_MS:SELF_LOST_MS))return;
       if(hooks.conversation?.()&&selfFoundAt!==undefined&&Time.delta(selfFoundAt)<SELF_TALK_HOLD_MS)return; // talking to it: still there
+      // The distance sensor still reads someone where the face was (mod.js stillThere; owner, 28 Nov 2026: «con il
+      // sensore di distanza non possiamo usarlo per l'inseguimento?»): the head stays on them, up to SELF_THERE_MS.
+      if(selfStep===0&&selfSeenAt!==undefined&&Time.delta(selfSeenAt)<SELF_THERE_MS&&hooks.stillThere?.())return;
       // The rover is looking for the face with the whole body (mod.js bodySearch, rover-follow.js; owner, 15 Nov 2026: «se
       // non mi vede il rover deve girarsi finché non mi vede»): the head does not look around, it stays where it is and
       // the turning body carries its view on from there (someone who walked round the robot is at the same height).
@@ -529,9 +534,15 @@ export function createLiveDevice(robot,hooks){
   // camera already on (video, following) the next frame is used; otherwise the camera is switched on for this alone
   // (mode 'snap': nothing goes to the iPhone), lets the exposure settle and is switched off again. The camera frame
   // stays with the robot until its last piece has gone.
-  const SNAP_WARM_MS=900,SNAP_MS=7000;let snap;
+  // SNAP_STALE: the frames the host's camera holds (kCameraFrameCount in Moddable's esp32 camera.c, read() gives the
+  // earliest), given back before the one used (below).
+  const SNAP_WARM_MS=900,SNAP_MS=7000,SNAP_STALE=3;let snap;
   const endSnap=ok=>{
     const done=snap;if(!done)return;snap=undefined;
+    // TEMPORARY (29 Nov 2026, 20:26: each view of the search 3–5 s in the evening): when the frame came (after how many
+    // tries of SNAP_STALE + 1) and when the last piece went, from the moment the picture was asked for.
+    if(typeof trace==='function'&&done.takenAt!==undefined)trace(`[robottino] picture ${ok?'sent':'failed'}: frame after ${done.takenAt} ms (${done.tries} tries), gone after ${Time.delta(done.at)} ms\n`);
+    if(!ok&&done.keep)kept=undefined; // a picture that did not go: its copy for the screen is not kept either (38 KB)
     if(done.frame){try{done.frame.close?.();}catch{}captureBusy=false;}
     if(done.own&&cameraMode==='snap')void stopCamera().catch(()=>{});
     try{done.resolve(ok);}catch{}
@@ -589,12 +600,19 @@ export function createLiveDevice(robot,hooks){
     };
     const selfTurn=()=>{
       if(mode!=='self'||!cameraActive||closed||generation!==mediaGeneration||snap||hooks.motionBusy?.()||hooks.starting?.()||hooks.mediaPaused?.())return;
+      // Robottino speaking in a conversation: no frame at all (owner, 29 Nov 2026: «la voce va a scatti»; the head does
+      // not follow meanwhile, mod.js aim): the speaker and the mouth have the robot to themselves.
+      if(hooks.conversation?.()&&hooks.speaking?.())return;
       const k=hooks.k210?.();
-      if(k){try{k210Turn(k);}catch(error){note('self k210',error);}if(!videoWanted||!videoJpeg||k210Video())return;}
+      // The K210 seen a moment ago (k210.js K210_TRUST_MS; 29 Nov 2026, «non mi sente»): its pictures are only late, the
+      // robot camera's own search does not take over. It held the robot 0.2-1.8 s a picture, the K210's next pictures
+      // were lost in the meantime and so it went on, with a third of the conversation's sound lost.
+      const k210Near=!k&&!!hooks.k210Recent?.();
+      if(k||k210Near){if(k){try{k210Turn(k);}catch(error){note('self k210',error);}}if(!videoWanted||!videoJpeg||k210Video())return;}
       if(captureBusy)return;
       const talk=neural&&!!hooks.conversation?.(),speaking=!!hooks.speaking?.();
       if(!talk&&speaking&&lastSent!==undefined&&Time.delta(lastSent)<(neural?SELF_NEURAL_SPEAK_MS:SELF_SPEAK_MS))return;
-      if(!k&&neural&&!neuralPoll()){if(pollTimer===undefined)pollTimer=Timer.set(()=>{pollTimer=undefined;selfTurn();},SELF_POLL_MS);return;} // still on the last frame: asked again in a moment
+      if(!k&&!k210Near&&neural&&!neuralPoll()){if(pollTimer===undefined)pollTimer=Timer.set(()=>{pollTimer=undefined;selfTurn();},SELF_POLL_MS);return;} // still on the last frame: asked again in a moment
       // Only with the head still (13 Nov 2026, after the external RAM went to 80 MHz: «l'inseguimento mi sembra
       // peggiorato»). The pose given with a frame is where the head has been told to go; the servos get there later,
       // so a frame taken on the way shows the face still off the middle and the head was sent further by half of
@@ -611,7 +629,7 @@ export function createLiveDevice(robot,hooks){
         try{
           if(!cameraActive||generation!==mediaGeneration||closed||frame.imageType!=='rgb565le'||hooks.motionBusy?.())return;
           lastSent=Time.ticks;
-          if(k);else if(neural)neuralStart(frame,hooks.headPose?.(),!!hooks.headMoving?.());
+          if(k||k210Near);else if(neural)neuralStart(frame,hooks.headPose?.(),!!hooks.headMoving?.());
           else selfFrame(frame,hooks.headPose?.(),!!hooks.headMoving?.());
           // The same frame for the iPhone, as a JPEG, when it asked for the video: at most one every SELF_VIDEO_MS, only
           // with the connection free, never in a conversation (the voice comes first).
@@ -654,13 +672,56 @@ export function createLiveDevice(robot,hooks){
           }catch{endSnap(false);}
           return;
         }
-        if(captureBusy||Time.delta(startedAt)<(mode==='snap'?SNAP_WARM_MS:0)||hooks.headMoving?.())return;
-        captureBusy=true;
-        void robot.camera.capture(options).then(frame=>{
-          if(!frame){captureBusy=false;return;}
-          if(!snap||snap.frame||generation!==mediaGeneration||closed||frame.imageType!=='rgb565le'){try{frame.close?.();}catch{}captureBusy=false;if(snap&&!snap.frame&&frame.imageType!=='rgb565le')endSnap(false);return;}
-          snap.frame=frame;try{snap.pieces=pictureChunks(frame.buffer,frame.width,frame.height);}catch{endSnap(false);}
-        }).catch(()=>{captureBusy=false;endSnap(false);});
+        if(captureBusy||Time.delta(startedAt)<(mode==='snap'?SNAP_WARM_MS:0))return;
+        // The head at rest as following waits for it (mod.js headSettled: 330 ms after the servos confirmed, more for
+        // a wide move, and the wheels still), not the reckoned headMoving, which ends sooner (29 Nov 2026, 15:08, the
+        // photo of the thing found: «però è tutta sfocata, probabilmente l'ha fatta mentre si girava»).
+        const settled=()=>hooks.headSettled?!!hooks.headSettled():!hooks.headMoving?.();
+        if(!settled())return;
+        captureBusy=true;snap.tries=(snap.tries??0)+1;
+        // Old frames first (same report): the host's camera keeps up to SNAP_STALE frames and, while JavaScript is
+        // held up (a 932 ms gap on the log just then), drops the new ones and hands out the oldest: those were taken
+        // while the head was still turning. So SNAP_STALE + 1 are asked at once, with the head at rest, and only the
+        // one that comes last is used: the host's capture() takes a frame at once when there is one (camera.ts
+        // #takeFrame, earliest first) and waits only when none is left, so the last one was taken after the head
+        // stopped. Each one that comes goes back as soon as a later one does, so the camera always has room for a new
+        // one. Asked one after the other (15:20) each cost a turn of the host's message queue, up to half a second in a
+        // conversation: a view every 3 s instead of 1 («ci ha messo un po' di tempo»).
+        // The frame for the picture: a copy kept for the screen if asked, then given out piece by piece.
+        const useFrame=frame=>{
+          snap.frame=frame;
+          // The copy for the screen through a byte view: on the robot the camera's frame is the driver's own buffer
+          // (DisposableHostBuffer), which has no slice() (29 Nov 2026: every check of «cerca la bottiglia» failed
+          // there, so the thing found was never said found). Without room for the copy the picture still goes: the
+          // check is answered, only the photo is not shown. Made first: a JPEG gives the frame back at once.
+          if(snap.keep)try{kept={width:frame.width,height:frame.height,pixels:new Uint8Array(frame.buffer).slice().buffer};}catch{kept=undefined;if(typeof trace==='function')trace('[robottino] find photo not kept\n');}
+          // A JPEG when the host can make one (live-wire.js jpegPictureChunks): a few KB instead of 38, and the camera's
+          // frame goes back to the driver now. Otherwise, or if it fails, the rows as before.
+          if(typeof finder?.videoJpeg==='function'){
+            const began=Time.ticks;let out;try{out=finder.videoJpeg(frame.buffer,frame.width,frame.height,PICTURE_JPEG_QUALITY,PICTURE_HEAD);}catch(error){out=String(error);}
+            try{if(out instanceof ArrayBuffer)snap.pieces=jpegPictureChunks(out,frame.width,frame.height);}catch{snap.pieces=undefined;}
+            if(typeof trace==='function')trace(snap.pieces?`[robottino] picture jpeg ${out.byteLength-PICTURE_HEAD} bytes in ${Time.delta(began)} ms\n`:`[robottino] picture jpeg failed ${typeof out==='number'?out:String(out).slice(0,40)}\n`);
+            if(snap.pieces){snap.frame={};try{frame.close?.();}catch{}captureBusy=false;}
+          }
+          if(!snap.pieces)try{snap.pieces=pictureChunks(frame.buffer,frame.width,frame.height);}catch{endSnap(false);return;}
+          // The picture is fixed: whoever asked may go on (find.js taken) while its pieces go.
+          snap.takenAt=Time.delta(snap.at);try{snap.taken?.();}catch{}
+        };
+        let left=SNAP_STALE+1,got=0,newest,failed=false;
+        const take=frame=>{
+          if(frame){got++;if(newest)try{newest.close?.();}catch{}newest=frame;}
+          if(--left)return;
+          frame=newest;newest=undefined;
+          // A capture that failed ends the picture, as before; one that found no frame in time (got: fewer than all) or
+          // a head that moved meanwhile: again at the next turn.
+          if(!frame||failed||got<=SNAP_STALE||!settled()||!snap||snap.frame||generation!==mediaGeneration||closed||frame.imageType!=='rgb565le'){
+            try{frame?.close?.();}catch{}captureBusy=false;
+            if(failed||frame&&snap&&!snap.frame&&frame.imageType!=='rgb565le')endSnap(false);
+            return;
+          }
+          try{useFrame(frame);}catch{captureBusy=false;endSnap(false);}
+        };
+        for(let i=0;i<=SNAP_STALE;i++)void robot.camera.capture(options).then(take,()=>{failed=true;take();});
         return;
       }
       if(mode==='snap')return; // the camera is on only for a picture: nothing goes to the iPhone
@@ -733,10 +794,12 @@ export function createLiveDevice(robot,hooks){
       // The iPhone's «Segui il mio viso» follows with the robot's own frames (self): the video for the gestures goes out
       // from them too (23 Nov 2026: refused, the gestures stopped at every conversation).
       if(cameraMode==='track')throw Error('camera_busy'); // following with the iPhone's answers owns the camera until track.stop
-      if(!enabled){videoWanted=false;if(cameraMode!=='self')await stopCamera();return;} // following alone goes on (mod.js stops it)
+      if(!enabled){videoWanted=false;if(cameraMode!=='self'&&cameraMode!=='snap')await stopCamera();return;} // following alone goes on (mod.js stops it); a picture's own camera stops by itself after it
       videoJpeg=jpeg===true&&typeof finder?.videoJpeg==='function';videoQuality=JPEG_QUALITY;
       // Following alone has the camera: the video goes out from its frames (JPEG only), nothing is switched.
       if(cameraMode==='self'){if(!videoJpeg)throw Error('camera_busy');videoWanted=true;return;}
+      // A search going (mod.js cameraHeld): starting the video now would cancel its picture (29 Nov 2026).
+      if(hooks.cameraHeld?.()&&cameraMode!=='video')throw Error('camera_busy');
       videoWanted=true;
       if(videoHeld)return; // a conversation is opening: the video starts when it is ready (videoSync)
       await startCamera('video');
@@ -855,7 +918,7 @@ export function createLiveDevice(robot,hooks){
     // ACK means the dance started; STOP or a disconnect cancels it.
     dance:steps=>{if(!verified()||!calibrated())throw Error('uncalibrated');hooks.dance(steps);},
     // The rover's keys (Live, 14 Nov 2026): ACK means the move started; the robot stops it after ms by itself.
-    rover:(move,ms)=>{if(!hooks.rover?.(move,ms))throw Error('rover_unavailable');},
+    rover:(move,ms,speed)=>{if(!hooks.rover?.(move,ms,speed))throw Error('rover_unavailable');},
     // The speaker volume (15 Nov 2026): the ACK says the amplifier took it and the level is saved.
     volume:level=>{if(!hooks.volume?.(level))throw Error('volume_unavailable');},
     // A hand gesture (15 Nov 2026): the ACK says the robot did what goes with it.
@@ -868,11 +931,15 @@ export function createLiveDevice(robot,hooks){
     roverFollow:on=>{if(!hooks.roverFollow?.(on))throw Error('follow_unavailable');},
     // «Chiamata con lo sguardo» (21 Nov 2026): the ACK says the choice is saved.
     gazeCall:on=>{if(!hooks.gazeCall?.(on))throw Error('gaze_unavailable');},
+    force:on=>{if(!hooks.force?.(on))throw Error('force_unavailable');},
     // Where the iPhone sees the hand that leads the Force (mod.js handAt): refused when the Force follows nothing.
     hand:x=>{if(!hooks.handAt?.(x))throw Error('not_following');},
     // «Esplora» (mod.js explore): the ACK says it has started (or a conversation is being opened for it), or stopped.
     explore:on=>{if(!hooks.explore?.(on))throw Error('explore_unavailable');},
-    face:value=>{robot.face.setEyeOpen('left',value.leftEye);robot.face.setEyeOpen('right',value.rightEye);robot.face.setMouthOpen(value.mouth);robot.face.setEmotion(value.mouth>.35?3:0);},
+    // «Inizia chiamata» (mod.js talk): the ACK says the conversation is opening or closing, or already as asked.
+    talk:on=>{if(!hooks.talk?.(on))throw Error('talk_unavailable');},
+    // The imitation (mimic-look.js): the expression the iPhone saw, as Looi, or the measures from an app from before.
+    face:value=>{if(hooks.mirrorFace?.(value))return;const look=mimicLook(value);robot.face.setEyeOpen('left',look.left);robot.face.setEyeOpen('right',look.right);robot.face.setMouthOpen(look.mouth);robot.face.setEmotion(look.emotion);},
     // emergency: the iPhone's STOP command. A link that simply closes stops only what the iPhone started.
     // The camera stops first, and the face comes back only if an iPhone image was on the screen: with the face shown
     // again while the camera still ran, the robot restarted every time the link closed during following (9 Nov 2026).
@@ -885,8 +952,11 @@ export function createLiveDevice(robot,hooks){
       if(emergency&&wheels===false)throw Error('rover_stop_failed');
     }
   };
-  const hello=()=>send({type:'hello',capabilities:{hardwareVerified:verified(),calibrated:calibrated(),motion:verified()&&calibrated()&&hooks.motionEnabled(),camera:verified()&&!!robot.camera?.capture,audio:verified()&&!!robot.audio?.acquireExclusive,screen:verified(),conversation:!!hooks.conversation?.(),rover:!!hooks.roverReady?.(),roverFollow:!!hooks.roverFollowing?.(),gazeCall:!!hooks.gazeCalling?.(),forceFollow:!!hooks.forceFollowing?.(),exploring:!!hooks.exploring?.(),...(hooks.climate?.()?{climate:hooks.climate()}:{})}});
-  const close=()=>{if(closed)return;closed=true;connected=false;following=false;framePoses=[];lock.clear();finishFrame();tuneRadio();if(failing!==undefined){Timer.clear(failing);failing=undefined;}controller?.close();if(heartbeat!==undefined)Timer.clear(heartbeat);heartbeat=undefined;socket?.close();hooks.disconnected();};
+  const hello=()=>send({type:'hello',capabilities:{hardwareVerified:verified(),calibrated:calibrated(),motion:verified()&&calibrated()&&hooks.motionEnabled(),camera:verified()&&!!robot.camera?.capture,audio:verified()&&!!robot.audio?.acquireExclusive,screen:verified(),conversation:!!hooks.conversation?.(),rover:!!hooks.roverReady?.(),roverFollow:!!hooks.roverFollowing?.(),gazeCall:!!hooks.gazeCalling?.(),force:!!hooks.forceOn?.(),forceFollow:!!hooks.forceFollowing?.(),exploring:!!hooks.exploring?.(),...(hooks.climate?.()?{climate:hooks.climate()}:{}),...(hooks.stickc?.()?{stickc:hooks.stickc()}:{})}});
+  const close=()=>{if(closed)return;closed=true;connected=false;following=false;framePoses=[];lock.clear();finishFrame();tuneRadio();if(failing!==undefined){Timer.clear(failing);failing=undefined;}controller?.close();if(heartbeat!==undefined)Timer.clear(heartbeat);heartbeat=undefined;socket?.close();
+    // A found photo on the screen goes with this device (code review, 28 Nov 2026: the device made again never had it to take away).
+    kept=undefined;try{hidePhoto();}catch{}
+    hooks.disconnected();};
   const connect=async()=>{
     const token=Preference.get('robottino','deviceToken');if(typeof token!=='string'||token.length<32){robot.ui.showBalloon('Live: configura la credenziale dedicata del robot.');return;}
     const network=await robot.connectivity.network?.ready;if(closed)return;
@@ -935,12 +1005,67 @@ export function createLiveDevice(robot,hooks){
     if(cameraActive&&cameraMode!=='self'&&!(cameraMode==='video'&&videoWanted&&videoJpeg))throw Error('camera_busy');
     if(!cameraActive||cameraMode!=='self')await startCamera('self');
   };
-  const snapshot=async sink=>{
+  // keep (find.js, 28 Nov 2026): a copy of the picture stays for the screen (takePhoto), 38 KB, until taken.
+  // taken (optional): called once the picture is fixed (the frame in hand), before its pieces have gone.
+  const snapshot=async(sink,keep=false,taken)=>{
     if(closed||snap||!verified())return false;
     let own=false;
     if(!cameraActive){try{await startCamera('snap');own=true;}catch{return false;}}
     if(closed||!cameraActive||snap){if(own&&cameraMode==='snap')void stopCamera().catch(()=>{});return false;}
-    return new Promise(resolve=>{snap={sink,resolve,own,at:Time.ticks,last:Time.ticks,elapsed:0};});
+    if(keep)kept=undefined;
+    return new Promise(resolve=>{snap={sink,resolve,own,keep,taken,at:Time.ticks,last:Time.ticks,elapsed:0};});
+  };
+  // «Cerca la tazza» (find.js; owner, 28 Nov 2026: «falla vedere a pieno schermo»): the photo of the thing found over
+  // the whole screen, twice as large. Never the whole 320×240 picture in memory (150 KB of the 256 KB JavaScript has):
+  // drawn in bands of FIND.band rows, one band each 60 ms, each made from the 160×120 photo as it is drawn. Not over
+  // the iPhone's own image on the screen.
+  let kept,photoShown;
+  const takePhoto=()=>{const photo=kept;kept=undefined;return photo;};
+  const hidePhoto=()=>{const shown=photoShown;photoShown=undefined;if(!shown)return;if(shown.timer!==undefined)Timer.clear(shown.timer);if(!screenActive)robot.ui.showFace();};
+  // caption (owner, 28 Nov 2026: «Ogni foto deve avere la descrizione in basso»): white on a dark band over the bottom
+  // of the photo, one line, two if it does not fit (find.js captionLines, FIND.captionLines), 16 pixels from the sides, drawn over every band it touches.
+  let captionStyle;
+  const showPhoto=(photo,caption)=>{
+    if(closed||screenActive||!photo||photo.width*2>320||photo.height*2>240)return false;
+    hidePhoto();
+    const be=config.format==='RGB565BE',format=be?Bitmap.RGB565BE:Bitmap.RGB565LE,rows=FIND.band,width=photo.width*2,height=photo.height*2,left=(320-width)>>1,top=(240-height)>>1;
+    let shown,lines,lineHeight,captionTop=240;
+    const words=typeof caption==='string'?caption.trim():'';
+    const writeCaption=port=>{
+      if(!words)return;
+      if(!lines){
+        captionStyle??=new Style({font:'OpenSans-Regular-24'});
+        lines=captionLines(words,FIND.captionWidth,text=>port.measureString(text,captionStyle).width,FIND.captionLines).map(text=>({text,width:port.measureString(text,captionStyle).width}));
+        lineHeight=port.measureString('Ag',captionStyle).height;captionTop=240-lines.length*lineHeight-8;
+      }
+      port.fillColor('#000000b0',0,captionTop,320,240-captionTop);
+      lines.forEach((line,i)=>port.drawString(line.text,captionStyle,'#ffffff',(320-line.width)>>1,captionTop+4+i*lineHeight));
+    };
+    // Only the area asked is drawn: black, and the band just made over it. A band is made only once the one before is
+    // on the screen, so an area that is not inside that band is the screen drawn again by someone else (third review,
+    // 28 Nov 2026: a whole redraw left only the last band): the bands begin again from the first, never all at once.
+    const port=new RuntimeBitmapPort(null,{left:0,top:0,width:320,height:240,Behavior:class extends Behavior{
+      onDraw(port,x,y,w,h){
+        if(![x,y,w,h].every(Number.isFinite)){x=0;y=0;w=320;h=240;}
+        port.fillColor('#000000',x,y,w,h);
+        const band=this.bitmap;if(band)port.drawBitmap(band,left,top+this.y);
+        try{writeCaption(port);}catch{} // a caption that cannot be written leaves the photo
+        if(!shown||photoShown!==shown)return;
+        shown.drawn=true;
+        if(!band||x<left||y<top+this.y||x+w>left+width||y+h>top+this.y+band.height)again();
+      }
+    }});
+    robot.ui.setMain(new Container(null,{left:0,top:0,width:320,height:240,contents:[port]}));
+    const step=()=>{
+      if(photoShown!==shown||!shown.drawn)return;
+      const y=shown.band*rows;if(y>=height){Timer.clear(shown.timer);shown.timer=undefined;return;}
+      try{const count=Math.min(rows,height-y);port.behavior.bitmap=new Bitmap(width,count,format,photoBand(photo,y,count,be),0);port.behavior.y=y;port.invalidate(left,top+y,width,count);shown.drawn=false;}catch{}
+      shown.band++;
+    };
+    const again=()=>{shown.band=0;if(shown.timer===undefined)shown.timer=Timer.repeat(step,60);};
+    shown={port,band:0,drawn:false};photoShown=shown;
+    shown.timer=Timer.repeat(step,60);
+    return true;
   };
   // A voice was heard while nobody was in sight (mod.js, sound-ear.js; owner, 14 Nov 2026: «girarsi verso la voce
   // quando non ti vede»): the look around begins again, its first move toward the side the voice came from (1 the
@@ -965,7 +1090,7 @@ export function createLiveDevice(robot,hooks){
     if(videoHeld){if(cameraMode==='video')await stopCamera();return;}
     if(videoWanted&&!closed&&!cameraActive&&!selfComing){await startCamera('video');if(videoJpeg&&!videoStats)videoStats={frames:0,bytes:0,most:0,ms:0,waited:0,at:Time.ticks};}
   };
-  return {connect,close,hello,snapshot,self,selfWake,videoSync,get selfHelped(){return selfHelped;},set videoHeld(value){videoHeld=!!value;},get videoOn(){return videoWanted;},get calling(){return !!microphone||!!speaker;},get selfSide(){return selfSide();},
+  return {connect,close,hello,snapshot,takePhoto,showPhoto,hidePhoto,self,selfWake,videoSync,get selfHelped(){return selfHelped;},set videoHeld(value){videoHeld=!!value;},get videoOn(){return videoWanted;},get calling(){return !!microphone||!!speaker;},get selfSide(){return selfSide();},
     // The body has turned under the head (mod.js, a turn of following with the rover) and the head has been told to
     // turn back by `delta` radians: every direction remembered here is counted from the body, so it moves by as much.
     // Without this the face is looked for where it no longer is, and the turn looks like a face running sideways

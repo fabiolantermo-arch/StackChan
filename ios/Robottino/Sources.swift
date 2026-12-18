@@ -697,6 +697,11 @@ struct RobotHome: View {
                                   confirmedOn: "Confermato: se guardi il robot per 10 secondi parte la conversazione.",
                                   confirmedOff: "Confermato: la conversazione parte solo come prima.",
                                   refused: "Il robot non l’ha salvato. Riprova.")
+                // Owner, 29 Nov 2026: «In app metti un selettore per abilitare e disabilitare la forza». Saved by the robot.
+                RobotRemoteSwitch(title: "La Forza (mano aperta o spinta verso il sensore)", action: "force", statusKey: "force",
+                                  confirmedOn: "Confermato: la Forza è accesa.",
+                                  confirmedOff: "Confermato: la Forza è spenta, anche dopo un riavvio. La mano aperta ferma comunque le ruote.",
+                                  refused: "Il robot non l’ha salvato. Riprova.")
                 RobotVolumeSection()
                 RobotNetworkSection(setup: networkSetup)
                 Section("Collegamento sicuro") {
@@ -790,6 +795,7 @@ struct RobotLinkSection: View {
     @ObservedObject private var gestures = RobotSharedLink.shared.gestureMedia
     var body: some View {
         Section {
+            RobotExploreButton(live: live)
             HStack {
                 Text(live.message)
                 Spacer()
@@ -798,6 +804,7 @@ struct RobotLinkSection: View {
                     else { Button("Collega al robot") { live.connect(token: store.token) }.buttonStyle(.borderedProminent).disabled(store.token.isEmpty) }
                 }
             }
+            if let battery = RobotStickC.text(live.status?.stickc) { Text(battery).font(.caption) }
             if live.status?.simulated == true { Label("Dispositivo virtuale di prova", systemImage: "testtube.2") }
             Toggle("Collega da solo quando apro l’app", isOn: $link.enabled)
             Toggle("Riconosci i gesti da solo", isOn: $link.gestures).disabled(!link.enabled)
@@ -937,8 +944,28 @@ struct RobotLinkSection: View {
             } catch { self.gesturesRetry = Date().addingTimeInterval(10) } // the robot's camera is busy (a conversation starting, a photo): later
         }
     }
+    /// The link's status against the service's own (RobotLinkWatch.differs), every few seconds while the link is up.
+    private var checkAt = Date.distantPast, checking = false, mismatches = 0
+    private func crossCheck() {
+        guard client.socketConnected else { mismatches = 0; return }
+        guard !checking, Date() >= checkAt, token.count >= 32 else { return }
+        checking = true; checkAt = Date().addingTimeInterval(RobotLinkWatch.checkEvery)
+        let token = token
+        Task { @MainActor in
+            defer { self.checking = false }
+            var request = URLRequest(url: URL(string: "https://robottino-stackchan.example.workers.dev/api/robot/status")!)
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.cachePolicy = .reloadIgnoringLocalCacheData; request.timeoutInterval = 10
+            guard let (data, response) = try? await URLSession.shared.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200,
+                  let cloud = try? JSONDecoder().decode(RobotLiveStatus.self, from: data), self.client.socketConnected else { return }
+            self.mismatches = RobotLinkWatch.differs(link: self.client.status, cloud: cloud) ? self.mismatches + 1 : 0
+            guard self.mismatches >= RobotLinkWatch.mismatchesToReconnect else { return }
+            self.mismatches = 0; self.client.disconnect(); self.client.message = RobotLinkWatch.staleMessage
+        }
+    }
     private func turn() {
         gestureTurn()
+        crossCheck()
         if client.socketConnected { failures = 0; return }
         if !RobotAutoLink.takesBack(after: client.closeReason) { heldOut = true }
         if heldOut { return }
@@ -1184,7 +1211,6 @@ struct RobotStudioPanel: View {
                 NavigationLink { StudioConnectionSimulator() } label: { Label("Simulatore collegamento", systemImage: "point.3.connected.trianglepath.dotted") }
                 NavigationLink { RobotLivePanel() } label: { Label("Live", systemImage: "video") }
                 NavigationLink { RobotMemoriesPanel() } label: { Label("Ricordi", systemImage: "brain.head.profile") }
-                RobotExplorePad(live: live)
                 RobotRoverPad(live: live)
                 Section("Parla con Robottino") {
                     NavigationLink { RobotVoicePanel() } label: { Label("Conversazione vocale", systemImage: "waveform") }

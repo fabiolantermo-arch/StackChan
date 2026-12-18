@@ -13,14 +13,15 @@ test('live dispatcher starts and stops camera, call and screen only on commands'
   assert.equal(h.acks.length,6);assert.ok(h.acks.every(ack=>ack.ok));
 });
 test('live rover keys: the robot\'s own directions and a short move, nothing else',async()=>{
-  const h=fixture({rover:(move,ms)=>h.events.push(['rover',move,ms])});
+  const h=fixture({rover:(move,ms,speed)=>h.events.push(['rover',move,ms,...(speed===undefined?[]:[speed])])});
   await h.device.command({id:'r1',action:'rover',move:'forward',ms:500});
   await h.device.command({id:'r2',action:'rover',move:'turnLeft',ms:5000});
   await h.device.command({id:'r3',action:'rover',move:'jump',ms:500});
   await h.device.command({id:'r4',action:'rover',move:'stop',ms:200});
+  await h.device.command({id:'r9',action:'rover',move:'forward',ms:500,speed:35});await h.device.command({id:'r10',action:'rover',move:'forward',ms:500,speed:101});await h.device.command({id:'r11',action:'rover',move:'forward',ms:500,speed:2.5});
   await h.device.command({id:'r6',action:'rover',move:'gripOpen',ms:200});await h.device.command({id:'r7',action:'rover',move:'gripClose',ms:200});await h.device.command({id:'r8',action:'rover',move:'gripHalf',ms:200});
-  assert.deepEqual(h.events,[['rover','forward',500],['rover','stop',200],['rover','gripOpen',200],['rover','gripClose',200],['rover','gripHalf',200]]);
-  assert.deepEqual(h.acks.map(a=>a.ok),[true,false,false,true,true,true,true]);
+  assert.deepEqual(h.events,[['rover','forward',500],['rover','stop',200],['rover','forward',500,35],['rover','gripOpen',200],['rover','gripClose',200],['rover','gripHalf',200]]);
+  assert.deepEqual(h.acks.map(a=>a.ok),[true,false,false,true,true,false,false,true,true,true],'speed: a whole 5…100 or nothing');
   // Hand gestures (15 Nov 2026): by name, nothing else; not done, not acknowledged.
   const g=fixture({gesture:name=>{if(name==='wave')throw Error('gesture_unavailable');g.events.push(['gesture',name]);}});
   for(const [id,name] of [['g1','thumbsUp'],['g2','fist'],['g3','wave'],['g4','palm']])await g.device.command({id,action:'gesture',name});
@@ -33,6 +34,10 @@ test('live rover keys: the robot\'s own directions and a short move, nothing els
   const ex=fixture({explore:on=>{if(on==='no')throw Error('explore_unavailable');ex.events.push(['explore',on]);}});
   for(const [id,on] of [['e1',true],['e2','yes'],['e3',false],['e4',undefined]])await ex.device.command({id,action:'explore',on});
   assert.deepEqual(ex.events,[['explore',true],['explore',false]]);assert.deepEqual(ex.acks.map(a=>a.ok),[true,false,true,false]);
+  // «Inizia chiamata» of the Robot tab (29 Nov 2026): on or off only; a robot that cannot says so.
+  const tk=fixture({talk:on=>{tk.events.push(['talk',on]);}});
+  for(const [id,on] of [['t1',true],['t2','yes'],['t3',false],['t4',undefined]])await tk.device.command({id,action:'talk',on});
+  assert.deepEqual(tk.events,[['talk',true],['talk',false]]);assert.deepEqual(tk.acks.map(a=>a.ok),[true,false,true,false]);
   // What else the iPhone saw (15 Nov 2026): the kind, and plain words only where they belong.
   const s=fixture({sight:(kind,text)=>s.events.push(['sight',kind,text])});
   for(const [id,extra] of [['s1',{kind:'person',text:'Ada'}],['s2',{kind:'object',text:"un'arancia"}],['s3',{kind:'smile'}],['s4',{kind:'person'}],['s5',{kind:'smile',text:'x'}],['s6',{kind:'object',text:'<b>'}],['s7',{kind:'wink'}]])await s.device.command({id,action:'sight',...extra});
@@ -57,6 +62,11 @@ test('live «Chiamata con lo sguardo» switch: on or off only (21 Nov 2026)',asy
   const h=fixture({gazeCall:on=>h.events.push(['gaze',on])});
   for(const [id,on] of [['g1',true],['g2',false],['g3','yes']])await h.device.command({id,action:'gazeCall',on});
   assert.deepEqual(h.events,[['gaze',true],['gaze',false]]);assert.deepEqual(h.acks.map(a=>a.ok),[true,true,false]);
+});
+test('live Force switch: on or off only (29 Nov 2026)',async()=>{
+  const h=fixture({force:on=>h.events.push(['force',on])});
+  for(const [id,on] of [['f1',false],['f2',true],['f3','no']])await h.device.command({id,action:'force',on});
+  assert.deepEqual(h.events,[['force',false],['force',true]]);assert.deepEqual(h.acks.map(a=>a.ok),[true,true,false]);
 });
 test('live rover follow switch: on or off only (15 Nov 2026)',async()=>{
   const h=fixture({roverFollow:on=>h.events.push(['follow',on])});
@@ -322,4 +332,24 @@ test('exploration stop passes a busy camera without cancelling its acknowledgeme
   assert.deepEqual(h.acks,[{type:'ack',id:'end-explore',ok:true}]);
   finish();await camera;
   assert.deepEqual(h.acks.at(-1),{type:'ack',id:'camera',ok:true});
+});
+
+test('the picture as a JPEG (29 Nov 2026, «Non mi risponde neanche più»): «RJPG» pieces of the host\'s JPEG, one in place when it fits, checked at once',()=>{
+  const made=size=>{const out=new ArrayBuffer(wire.PICTURE_HEAD+size),body=new Uint8Array(out,wire.PICTURE_HEAD);body.fill(9);body[0]=0xff;body[1]=0xd8;body[size-2]=0xff;body[size-1]=0xd9;return out;};
+  // A small one: one piece, the compressor's own buffer with the header written in front (no copy).
+  const small=made(3000),one=[...wire.jpegPictureChunks(small,160,120)];
+  assert.equal(one.length,1);assert.equal(one[0].buffer,small);
+  assert.deepEqual([...one[0].subarray(0,12)],[0x52,0x4a,0x50,0x47,0,1,160,0,120,0,0xff,0xd8]);
+  // A bigger one: pieces of PICTURE_JPEG_PIECE, numbered, the bytes in order.
+  const big=made(9000),pieces=[...wire.jpegPictureChunks(big,160,120)];
+  assert.equal(pieces.length,3);assert.deepEqual(pieces.map(p=>[p[4],p[5]]),[[0,3],[1,3],[2,3]]);
+  assert.ok(pieces.every(p=>p.length<=wire.PICTURE_HEAD+wire.PICTURE_JPEG_PIECE));
+  const joined=new Uint8Array(pieces.reduce((n,p)=>n+p.length-10,0));let at=0;for(const p of pieces){joined.set(p.subarray(10),at);at+=p.length-10;}
+  assert.deepEqual(joined,new Uint8Array(big,wire.PICTURE_HEAD));
+  // Not a JPEG, too small, a wrong size: refused when asked for, before any piece (so the rows can go instead).
+  const notJpeg=made(3000);new Uint8Array(notJpeg)[wire.PICTURE_HEAD]=0;
+  assert.throws(()=>wire.jpegPictureChunks(notJpeg,160,120),/invalid_picture/);
+  assert.throws(()=>wire.jpegPictureChunks(made(50),160,120),/invalid_picture/);
+  assert.throws(()=>wire.jpegPictureChunks(-3,160,120),/invalid_picture/);
+  assert.throws(()=>wire.jpegPictureChunks(made(3000),8,120),/invalid_picture/);
 });

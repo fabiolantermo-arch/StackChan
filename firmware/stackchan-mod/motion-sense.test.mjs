@@ -1,7 +1,7 @@
 // Lifted, shaken, fallen: what the robot makes of its motion sensor. Pure arithmetic: no sensor, no motors.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {HELD_PHRASES,SHAKEN_PHRASES,FALLEN_PHRASES,pickPhrase,MotionSense,bodyTilt,SENSOR_UP,G,HELD_TILT,HELD_MS,FALLEN_TILT,FALLEN_MS,DOWN_MS,MOVING_G,SHAKE_G,SHAKE_MS,SHAKE_AGAIN_MS} from './motion-sense.js';
+import {HELD_PHRASES,SHAKEN_PHRASES,FALLEN_PHRASES,pickPhrase,MotionSense,bodyTilt,SENSOR_UP,G,HELD_TILT,HELD_MS,FALLEN_TILT,FALLEN_MS,DOWN_MS,MOVING_G,SHAKE_G,SHAKE_MS,SHAKE_AGAIN_MS,HELD_DRIVEN_MS} from './motion-sense.js';
 const DEG=Math.PI/180;
 // Gravity as the sensor in the head reads it: the head up by headUp degrees, the body leaning back by lean degrees
 // (the same turn, about the same axis) or to a side by side degrees; strength in g.
@@ -127,7 +127,7 @@ test('the phrases the owner chose (three for lifted, four for shaken, one for fa
   const manifest=JSON.parse(readFileSync(new URL('./manifest.json',import.meta.url),'utf8')).resources['*'];
   assert.deepEqual(HELD_PHRASES.map(([,words])=>words),['Ehi, dove mi porti?','Uh, sto volando!','Oh, che bella vista da quassù!']);
   assert.deepEqual(SHAKEN_PHRASES.map(([,words])=>words),['Ehi, piano, piano!','Oh, mi gira la testa!','Aiuto, il terremoto!','Ma che succede?']);
-  assert.equal(manifest.filter(name=>/\.bin$/.test(name)&&!/risata|avviso|prova-voce|sbadiglio|ciao-eccomi|oh-uffa|spavento/.test(name)).length,8,'no recording in the MOD that is never said');
+  assert.equal(manifest.filter(name=>/\.bin$/.test(name)&&!/risata|avviso|prova-voce|sbadiglio|ciao-eccomi|oh-uffa|spavento|forza-/.test(name)).length,8,'no recording in the MOD that is never said');
   assert.deepEqual(FALLEN_PHRASES.map(([,words])=>words),['Aiuto, rimettimi in piedi!']);
   for(const [file,words] of [...HELD_PHRASES,...SHAKEN_PHRASES,...FALLEN_PHRASES]){
     assert.ok(words.length<=40,'short enough for the screen');
@@ -186,4 +186,14 @@ test('a real fall, with its knock: said once the robot lies still',()=>{
   const lying=run(sense,1300,1500,{a:gravity({side:85})});assert.equal(lying.at(-1)[0],'fallen');assert.ok(lying.at(-1)[1]<=700,`said ${lying.at(-1)[1]} ms after it lies still`);
   // A knock while it lies there does not stand it up.
   assert.deepEqual(run(sense,2800,500,{a:gravity({side:85,strength:1.8})}).filter(([event])=>event!=='shaken'),[]);assert.equal(sense.state,'fallen');
+});
+test('the rover\'s own wheels (owner, 29 Nov 2026, exploring: «Mi hanno sollevata, anche senza averla sollevata»): their pushes and short leans are not a lift; a real lift while they turn still is',()=>{
+  // Exploring: every second a start or a stop of the wheels, the body pushed (0,2–0,5 g off) and leaning 20° for 0,6 s.
+  const wheels=now=>{const t=now%1000;return {a:gravity({lean:t<600?20:0,strength:t<200?1.4:t<400?.8:1}),head:{driven:true,still:false}};};
+  assert.deepEqual(run(new MotionSense(),0,20000,wheels),[],'twenty seconds of exploring: never held');
+  // The same pushes with the wheels still (somebody's hand): held, as before.
+  assert.deepEqual(run(new MotionSense(),0,3000,now=>({a:gravity({lean:now%1000<600?20:0,strength:now%1000<200?1.4:now%1000<400?.8:1})})).map(([e])=>e).slice(0,1),['held']);
+  // Lifted while the wheels turn: the body tilted 25° and kept so: held after HELD_DRIVEN_MS.
+  const lifted=run(new MotionSense(),0,3000,{a:gravity({side:25}),head:{driven:true,still:false}});
+  assert.deepEqual(lifted.map(([e])=>e),['held']);assert.ok(lifted[0][1]>=HELD_DRIVEN_MS&&lifted[0][1]<=HELD_DRIVEN_MS+100,`after ${lifted[0][1]} ms`);
 });

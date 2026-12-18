@@ -209,7 +209,25 @@ final class BackendProtocol: URLProtocol {
         precondition(watch.feed(.victory, x: 0.5, at: 3.3) == nil && watch.feed(.victory, x: 0.5, at: 3.4) == nil && watch.feed(nil, x: 0.5, at: 3.5) == nil && watch.feed(.victory, x: 0.5, at: 3.6) == nil && watch.feed(.victory, x: 0.5, at: 3.7) == nil && watch.feed(.victory, x: 0.5, at: 3.8) == .victory, "A picture without the gesture starts the count again")
         var still = RobotGestureWatch(), stops: [RobotHandGesture.Kind?] = []
         for i in 0...10 { stops.append(still.feed(.palm, x: 0.5 + (i % 2 == 0 ? 0.01 : -0.01), at: Double(i) * 0.1)) }
-        precondition(stops.prefix(9).allSatisfy { $0 == nil } && stops[9] == .palm, "An open hand held still for nine tenths of a second: stop")
+        precondition(stops.prefix(9).allSatisfy { $0 == nil } && stops[9] == .palm, "An open hand held still for nine tenths of a second: the Force")
+        var nearer = RobotGestureWatch(), pushed: [RobotHandGesture.Kind?] = []
+        for i in 0...10 { pushed.append(nearer.feed(.palm, x: 0.45 + Double(i) * 0.01, at: Double(i) * 0.1)) }
+        precondition(pushed.contains(.palm), "An open hand coming nearer, drifting a little sideways (28 Nov 2026): the Force too")
+        precondition(RobotGestureWatch.label(.palm) == "mano aperta: forza", "The app names it the Force")
+        // The Force as Looi's (hand-gestures.ts): pushed (the hand grows 1.3 times within 0.8 s), or held near and still.
+        var push = RobotGestureWatch(), pushedSeen: [RobotHandGesture.Kind] = []
+        for (i, size) in [0.07, 0.075, 0.08, 0.09, 0.105, 0.12].enumerated() { if let kind = push.feed(.palm, x: 0.5, size: size, at: Double(i) * 0.1) { pushedSeen.append(kind) } }
+        precondition(pushedSeen == [.palm], "An open hand pushed toward the robot: the Force at once, before nine tenths of a second")
+        var holdWatch = RobotGestureWatch(), heldSeen: [RobotHandGesture.Kind] = []
+        for i in 0...9 { if let kind = holdWatch.feed(.palm, x: 0.5 + (i % 2 == 0 ? 0.01 : -0.01), size: 0.18, at: Double(i) * 0.1) { heldSeen.append(kind) } }
+        precondition(heldSeen == [.palm], "An open hand held still near the robot: the Force")
+        var farWatch = RobotGestureWatch(), farSeen: [RobotHandGesture.Kind] = []
+        for i in 0...20 { if let kind = farWatch.feed(.palm, x: 0.5, size: 0.06, at: Double(i) * 0.1) { farSeen.append(kind) } }
+        precondition(farSeen.isEmpty, "An open hand held still far away (a raised hand across the room) is no Force")
+        let palmHand = RobotHandGesture.Hand(wrist: .init(x: 0.5, y: 0.2), thumbMP: .init(x: 0.4, y: 0.3), thumbIP: .init(x: 0.35, y: 0.35), thumbTip: .init(x: 0.3, y: 0.4), indexMCP: .init(x: 0.45, y: 0.4), indexPIP: .init(x: 0.45, y: 0.5), indexTip: .init(x: 0.45, y: 0.6), middleMCP: .init(x: 0.5, y: 0.41), middlePIP: .init(x: 0.5, y: 0.52), middleTip: .init(x: 0.5, y: 0.63), ringPIP: .init(x: 0.55, y: 0.5), ringTip: .init(x: 0.55, y: 0.6), littlePIP: .init(x: 0.6, y: 0.48), littleTip: .init(x: 0.6, y: 0.56))
+        precondition(abs((RobotHandGesture.size(palmHand) ?? 0) - 0.21 / (4.0 / 3.0)) < 0.001, "The hand's size: the palm's length in widths of the picture")
+        var fistHand = palmHand; fistHand.indexTip = fistHand.indexPIP; fistHand.middleTip = fistHand.middlePIP; fistHand.ringTip = fistHand.ringPIP; fistHand.littleTip = fistHand.littlePIP
+        precondition(RobotHandGesture.open(palmHand) == true && RobotHandGesture.open(fistHand) == false, "Open for the Force with two fingers out; a fist is not (the Force lets go)")
         precondition(still.feed(.palm, x: 0.5, at: 1.5) == nil && still.feed(.palm, x: 0.5, at: 2.5) == nil, "After a stop a short wait, then the count starts again")
         // First try on the robot: a wave was taken for a still hand. A wave with pictures where the moving hand is not found is still a wave.
         var blurred = RobotGestureWatch(), seenWave: [RobotHandGesture.Kind] = []
@@ -254,7 +272,7 @@ final class BackendProtocol: URLProtocol {
         precondition(RobotForceHand.shouldSend(following: true, ready: true, pending: 0, x: 0.3, since: 0.2) && !RobotForceHand.shouldSend(following: false, ready: true, pending: 0, x: 0.3, since: 1) && !RobotForceHand.shouldSend(following: true, ready: true, pending: 1, x: 0.3, since: 1) && !RobotForceHand.shouldSend(following: true, ready: true, pending: 0, x: 0.3, since: 0.1) && !RobotForceHand.shouldSend(following: true, ready: true, pending: 0, x: nil, since: 1) && !RobotForceHand.shouldSend(following: true, ready: true, pending: 0, x: 1.5, since: 1), "The hand's place goes to the robot only while the Force follows it, one at a time, not too often")
         var slow = RobotGestureWatch()
         precondition(slow.feed(.palm, x: 0.5, at: 0) == nil && slow.feed(.palm, x: 0.5, at: 1.5) == nil && slow.feed(.palm, x: 0.5, at: 3.0) == nil, "Pictures too far apart are not one gesture")
-        print("PASS hand gestures: thumb up and down, open hand still = stop, moving = wave, two fingers; each said once")
+        print("PASS hand gestures: thumb up and down, open hand still or coming nearer = the Force, moving = wave, two fingers; each said once")
         // What else the app reads in the robot's video: a smile, the owner's face, a thing shown to the camera.
         let rest = RobotSight.Mouth(left: HP(x: 0.31, y: 0.30), right: HP(x: 0.69, y: 0.30), top: 0.33, bottom: 0.27)
         let grin = RobotSight.Mouth(left: HP(x: 0.26, y: 0.36), right: HP(x: 0.74, y: 0.36), top: 0.37, bottom: 0.25)
@@ -305,12 +323,45 @@ final class BackendProtocol: URLProtocol {
         precondition(RobotRoverStick.move(dx: 10, dy: -50, travel: 60) == .forward && RobotRoverStick.move(dx: -10, dy: 50, travel: 60) == .back, "Up forward, down back")
         precondition(RobotRoverStick.move(dx: -50, dy: 10, travel: 60) == .turnLeft && RobotRoverStick.move(dx: 50, dy: -10, travel: 60) == .turnRight, "Left and right turn on the spot")
         precondition(RobotRoverStick.move(dx: 100, dy: 0, travel: 0) == nil && RobotRoverStick.move(dx: .nan, dy: 50, travel: 60) == nil, "Nonsense gives no move")
+        precondition(RobotRoverStick.speed(dx: 0, dy: -10, travel: 100) == nil && RobotRoverStick.speed(dx: 0, dy: -31, travel: 100) == RobotRoverStick.minSpeed, "Just past the dead zone: slow")
+        precondition(RobotRoverStick.speed(dx: 0, dy: -100, travel: 100) == 50 && RobotRoverStick.speed(dx: 0, dy: 300, travel: 100) == 50, "At the rim, and beyond it: the robot's top speed")
+        precondition(RobotRoverStick.speed(dx: 0, dy: -65, travel: 100)! < 35, "Half way: still gentle (the square of the distance)")
+        precondition((RobotRoverStick.speed(dx: 40, dy: -60, travel: 100)! % 5) == 0, "In steps of 5")
+        precondition(RobotRoverKeys.command(.forward, speed: 35)["speed"] as? Int == 35 && RobotRoverKeys.command(.forward)["speed"] == nil && RobotRoverKeys.command(.stop, speed: 35)["speed"] == nil, "Speed only with a move, never with a stop")
         print("PASS rover stick: centre still, stronger axis wins, up forward, sideways turns on the spot")
         // The speaker volume: whole levels 1…10 like the relay and the MOD; 9 is the robot's own default.
         precondition(RobotVolume.command(1)?["level"] as? Int == 1 && RobotVolume.command(10)?["level"] as? Int == 10 && RobotVolume.command(0) == nil && RobotVolume.command(11) == nil && RobotVolume.standard == 9, "Levels 1…10 only, default 9")
         print("PASS robot volume: levels 1…10, default 9")
         precondition(RobotClimate.title(nil) == "Robottino" && RobotClimate.title(RobotClimate(t: 22.3, h: 41.4)) == "Robottino 22° 41%" && RobotClimate.title(RobotClimate(t: .nan, h: 40)) == "Robottino", "Temperature and humidity beside the title only when read")
         print("PASS climate in the Robot tab title")
+        // The StickC on the rover (29 Nov 2026): its battery under «Robot collegato.», only when the robot says it.
+        let stickcStatus = try! JSONDecoder().decode(RobotLiveStatus.self, from: Data(#"{"connected":true,"hardwareVerified":true,"calibrated":true,"motion":true,"motionEnabled":true,"camera":true,"audio":true,"screen":true,"rover":true,"stickc":{"v":3.49,"pct":5,"charging":true,"powered":true}}"#.utf8))
+        precondition(RobotStickC.text(stickcStatus.stickc) == "StickC del rover: 5 % (3,49 V), in carica" && RobotStickC.text(nil) == nil
+            && RobotStickC.text(RobotStickC(v: 3.9, pct: 70, charging: false, powered: false)) == "StickC del rover: 70 % (3,90 V), a batteria (rover spento?)"
+            && RobotStickC.text(RobotStickC(v: 3.6, pct: 10, charging: false, powered: false)) == "StickC del rover: 10 % (3,60 V), a batteria, quasi scarico: accendi il rover"
+            && RobotStickC.text(RobotStickC(v: 4.15, pct: 100, charging: false, powered: true)) == "StickC del rover: 100 % (4,15 V), alimentato dal rover"
+            && RobotStickC.text(RobotStickC(v: 3.9, pct: 150, charging: false, powered: false)) == nil, "The StickC's battery in words")
+        print("PASS StickC battery under «Robot collegato.»")
+        // «Inizia chiamata» beside «Esplora» (29 Nov 2026): it opens or closes, as the robot says.
+        let talkStatus = try! JSONDecoder().decode(RobotLiveStatus.self, from: Data(#"{"connected":true,"hardwareVerified":true,"calibrated":true,"motion":true,"motionEnabled":true,"camera":true,"audio":true,"screen":true,"conversation":true}"#.utf8))
+        precondition(talkStatus.conversation == true && RobotTalkKey.title(talking: false) == "Inizia chiamata" && RobotTalkKey.title(talking: true) == "Chiudi chiamata"
+            && RobotTalkKey.command(talking: false)["on"] as? Bool == true && RobotTalkKey.command(talking: true)["on"] as? Bool == false, "The robot's conversation key")
+        print("PASS «Inizia chiamata» beside «Esplora»")
+        // A link that died without a word (29 Nov 2026, 4G): nothing from the relay, which answers every ping, for 15 s.
+        precondition(!RobotLinkWatch.isLost(sinceHeard: 5) && !RobotLinkWatch.isLost(sinceHeard: 15) && RobotLinkWatch.isLost(sinceHeard: 15.5)
+            && !RobotLinkWatch.isLost(sinceHeard: .nan) && RobotLinkWatch.silentAfter >= 3 * 5, "Three pings without an answer: the link is lost")
+        print("PASS a silent link is closed and opened again")
+        // The link's status against the service's own (29 Nov 2026, 21:03: «Robot offline» on the app, connected on the service).
+        let decode = { (text: String) in try! JSONDecoder().decode(RobotLiveStatus.self, from: Data(text.utf8)) }
+        let base = #""hardwareVerified":true,"calibrated":true,"motion":true,"motionEnabled":true,"camera":true,"audio":true,"screen":true"#
+        let offline = decode("{\"connected\":false,\(base)}"), online = decode("{\"connected\":true,\(base)}"), calling = decode("{\"connected\":true,\"conversation\":true,\(base)}")
+        precondition(RobotLinkWatch.differs(link: offline, cloud: online) && RobotLinkWatch.differs(link: online, cloud: calling) && RobotLinkWatch.differs(link: calling, cloud: online)
+            && !RobotLinkWatch.differs(link: online, cloud: online) && !RobotLinkWatch.differs(link: calling, cloud: calling) && !RobotLinkWatch.differs(link: nil, cloud: online)
+            && RobotLinkWatch.mismatchesToReconnect >= 2, "The link's status that does not match the service's, twice in a row: opened again")
+        print("PASS a link with an old status is opened again")
+        precondition(RobotTalkKey.state(link: online, cloud: calling)?.conversation == true && RobotTalkKey.state(link: calling, cloud: online)?.conversation != true
+            && RobotTalkKey.state(link: calling, cloud: nil)?.conversation == true && RobotTalkKey.state(link: nil, cloud: nil) == nil, "The keys follow the service's own status first")
+        print("PASS «Inizia chiamata» follows the service's status")
         // The Robot tab's switches read their own state back (21 Nov 2026: «Chiamata se mi guardi per 10 secondi»).
         var switches = RobotLiveStatus(connected: true, hardwareVerified: true, calibrated: true, motion: true, motionEnabled: true, roverFollow: false, gazeCall: true, camera: true, audio: true, screen: true, simulated: nil, conversation: nil)
         precondition(switches.switchState("motionEnabled") == true && switches.switchState("roverFollow") == false && switches.switchState("gazeCall") == true && switches.switchState("other") == nil, "Each switch reads its own key")
@@ -318,6 +369,8 @@ final class BackendProtocol: URLProtocol {
         precondition(switches.switchState("gazeCall") == nil, "An older robot that does not say: unknown, not off")
         let switchesDecoded = try! JSONDecoder().decode(RobotLiveStatus.self, from: Data(#"{"connected":true,"hardwareVerified":true,"calibrated":true,"motion":true,"motionEnabled":true,"camera":true,"audio":true,"screen":true,"gazeCall":true}"#.utf8))
         precondition(switchesDecoded.switchState("gazeCall") == true, "The service's status carries it")
+        let forceDecoded = try! JSONDecoder().decode(RobotLiveStatus.self, from: Data(#"{"connected":true,"hardwareVerified":true,"calibrated":true,"motion":true,"motionEnabled":true,"camera":true,"audio":true,"screen":true,"force":false}"#.utf8))
+        precondition(forceDecoded.switchState("force") == false && switchesDecoded.switchState("force") == nil, "The Force switch reads its own key; an older robot: unknown")
         print("PASS Robot tab switches read their own state")
         // Studio and Live share the link: leaving Live keeps it only if nothing there films, listens or is starting.
         precondition(RobotLiveLeave.keepsLink(camera: false, screen: false, following: false, phoneFollowing: false, mirroring: false, calling: false, busy: false), "Nothing running: the link stays for Studio and the rover")
@@ -736,6 +789,63 @@ final class BackendProtocol: URLProtocol {
         for odd in [nil, "", "Robot <b>", "a b", String(repeating: "a", count: 41), "città"] as [String?] { precondition(closed(odd, nil) == "Collegamento terminato: Socket is not connected", "No reason, or text that is not one of the relay's: the system's error") }
         precondition(![closed("session_expired", 101), closed("robot_silent", 101), closed("rate_limit", 101)].contains { $0.contains("Socket") }, "A known reason never shows the system's words")
         print("PASS Live close reasons: the relay's reason and a refused connection in plain words, the system's error only without one")
+
+        // «Imitazione» as Looi (28 Nov 2026): Looi's own cases (tests/face-mimic.node.ts), a calm face from a real one.
+        let calm = RobotFaceMeasure(mouthOpen: 0.02, mouthWidth: 0.87, smile: -0.085, eyeOpenLeft: 0.25, eyeOpenRight: 0.33, browLeft: 0.36, browRight: 0.36, browGap: 0.45, teeth: 0, confidence: 1)
+        func face(_ change: (inout RobotFaceMeasure) -> Void) -> RobotFaceMeasure { var m = calm; change(&m); return m }
+        func mimicRun(_ mimic: inout RobotFaceMimic, _ measures: [RobotFaceMeasure?], from start: Double = 0) -> [RobotMimicExpression] {
+            var shown: [RobotMimicExpression] = []
+            for (i, m) in measures.enumerated() { if let next = mimic.update(m, at: start + Double(i) * 0.1) { shown.append(next) } }
+            return shown
+        }
+        func calibratedMimic() -> RobotFaceMimic { var mimic = RobotFaceMimic(); precondition(mimicRun(&mimic, Array(repeating: calm, count: 8)).isEmpty && !mimic.calibrating); return mimic }
+        func shows(_ m: RobotFaceMeasure) -> [RobotMimicExpression] { var mimic = calibratedMimic(); return mimicRun(&mimic, Array(repeating: m, count: 5), from: 1) }
+        var mimic = calibratedMimic()
+        let smiling = face { $0.mouthWidth = 1.16; $0.smile = -0.012; $0.eyeOpenLeft = 0.158; $0.eyeOpenRight = 0.218 }
+        precondition(mimicRun(&mimic, Array(repeating: smiling, count: 5) + Array(repeating: calm, count: 6), from: 1) == [.happy, .neutral], "a smile, then calm again")
+        mimic = calibratedMimic(); precondition(mimicRun(&mimic, [face { $0.mouthOpen = 0.78 }, calm, calm, calm, calm], from: 1).isEmpty, "a grimace of a moment changes nothing")
+        precondition(shows(face { $0.mouthOpen = 0.273; $0.mouthWidth = 1.28; $0.smile = -0.09; $0.eyeOpenLeft = 0.162; $0.eyeOpenRight = 0.221; $0.teeth = 0.4 }) == [.laugh])
+        precondition(shows(face { $0.mouthOpen = 0.273; $0.mouthWidth = 1.28; $0.smile = -0.09; $0.eyeOpenLeft = 0.162; $0.eyeOpenRight = 0.221 }) == [.happy], "wide and a little open without teeth: someone talking")
+        precondition(shows(face { $0.mouthOpen = 0.78; $0.mouthWidth = 0.97; $0.smile = -0.29 }) == [.yawn] && shows(face { $0.mouthOpen = 0.7; $0.eyeOpenLeft = 0.05; $0.eyeOpenRight = 0.06 }) == [.yawn])
+        precondition(shows(face { $0.mouthOpen = 0.2; $0.smile = -0.2 }).isEmpty)
+        let roar = face { $0.mouthOpen = 0.65; $0.mouthWidth = 0.89; $0.smile = -0.4 }
+        precondition(shows(face { $0 = roar; $0.teeth = 0.45 }) == [.laugh] && shows(face { $0 = roar; $0.teeth = 0.05 }) == [.yawn], "wide open: the teeth tell a laugh from a yawn")
+        precondition(shows(face { $0.mouthOpen = 0.7; $0.eyeOpenLeft = 0.05; $0.eyeOpenRight = 0.06; $0.teeth = 0.5 }) == [.laugh], "laughing with the eyes squeezed")
+        precondition(shows(face { $0.mouthOpen = 0.6; $0.mouthWidth = 1.1; $0.smile = -0.02 }) == [.laugh] && shows(face { $0.mouthOpen = 0.6; $0.smile = 0 }) == [.laugh], "wide open and smiling, the teeth not seen (29 Nov 2026, the robot camera's small picture): a laugh, not a yawn")
+        precondition(shows(face { $0.eyeOpenLeft = 0.1; $0.eyeOpenRight = 0.13 }) == [.eyesClosed] && shows(face { $0.eyeOpenLeft = 0.17; $0.eyeOpenRight = 0.22 }) == [.eyesClosed])
+        precondition(shows(face { $0.eyeOpenLeft = 0.1 }) == [.winkLeft] && shows(face { $0.eyeOpenRight = 0.12 }) == [.winkRight])
+        precondition(shows(face { $0.browLeft = 0.29; $0.browRight = 0.29; $0.smile = -0.12 }).isEmpty && shows(face { $0.smile = -0.2; $0.mouthOpen = 0.075 }).isEmpty, "frowns and a mouth turned down are not copied")
+        precondition(shows(face { $0.browLeft = 0.45 }) == [.skeptical])
+        mimic = RobotFaceMimic(); _ = mimicRun(&mimic, Array(repeating: face { $0.browLeft = 0.37; $0.browRight = 0.37 }, count: 8))
+        precondition(mimicRun(&mimic, Array(repeating: face { $0.browLeft = 0.29; $0.browRight = 0.29 }, count: 40), from: 1).isEmpty)
+        precondition(mimicRun(&mimic, Array(repeating: face { $0.browLeft = 0.29; $0.browRight = 0.29; $0.mouthWidth = 1.06; $0.smile = 0.01 }, count: 5), from: 6) == [.happy], "brows raised while learning do not block the smile")
+        mimic = RobotFaceMimic(); let own = face { $0.mouthOpen = 0.17; $0.eyeOpenLeft = 0.15; $0.eyeOpenRight = 0.18 }
+        precondition(mimicRun(&mimic, Array(repeating: own, count: 18)).isEmpty, "the reference is the face of who is looking")
+        mimic = RobotFaceMimic(); let wideSmile = face { $0.mouthWidth = 1.2; $0.smile = -0.01 }
+        precondition(mimicRun(&mimic, Array(repeating: wideSmile, count: 8) + Array(repeating: calm, count: 15) + Array(repeating: wideSmile, count: 5)) == [.happy], "smiling while learning, then smiling again")
+        mimic = calibratedMimic(); precondition(mimicRun(&mimic, Array(repeating: face { $0.mouthWidth = 1.2 }, count: 5), from: 1) == [.happy])
+        precondition(mimicRun(&mimic, Array(repeating: nil, count: 25), from: 1.5) == [.neutral] && mimic.calibrating, "no face for a while: calm, and learning again")
+        precondition(RobotMimicExpression.allCases.map(\.rawValue) == ["neutral","happy","laugh","eyes_closed","wink_left","wink_right","yawn","skeptical"], "same names as the relay's MIMIC_EXPRESSIONS and the MOD")
+        precondition(calm.mirrored.eyeOpenLeft == 0.33 && calm.mirrored.eyeOpenRight == 0.25, "the robot's picture is not mirrored: its sides change places")
+        // The measures from Vision's points: a face tilted 20° measures as the same face straight.
+        func ring(_ cx: Double, _ cy: Double, _ w: Double, _ h: Double) -> [CGPoint] { (0..<8).map { let a = Double($0) * .pi / 4; return CGPoint(x: cx + w / 2 * cos(a), y: cy + h / 2 * sin(a)) } }
+        let straight: [[CGPoint]] = [ring(40, 60, 16, 5), ring(80, 60, 16, 5), ring(40, 70, 18, 3), ring(80, 70, 20, 3), ring(60, 30, 14, 4), ring(60, 31, 24, 10)]
+        func turned(_ points: [CGPoint], _ angle: Double) -> [CGPoint] { points.map { CGPoint(x: 60 + ($0.x - 60) * cos(angle) - ($0.y - 50) * sin(angle), y: 50 + ($0.x - 60) * sin(angle) + ($0.y - 50) * cos(angle)) } }
+        let measured = { (r: [[CGPoint]]) in RobotFaceMeasure.of(eyeA: r[0], eyeB: r[1], browA: r[2], browB: r[3], innerLips: r[4], outerLips: r[5], confidence: 1, teeth: { 0.5 })! }
+        let level = measured(straight), tilted = measured(straight.map { turned($0, 0.35) })
+        precondition(abs(level.mouthOpen - 0.1) < 0.001 && abs(level.mouthWidth - 0.6) < 0.001 && abs(level.eyeOpenLeft - 5.0 / 16) < 0.001 && abs(level.browRight - 0.25) < 0.001 && level.teeth == 0.5)
+        precondition([\RobotFaceMeasure.mouthOpen, \.mouthWidth, \.smile, \.eyeOpenLeft, \.eyeOpenRight, \.browLeft, \.browRight, \.browGap].allSatisfy { abs(level[keyPath: $0] - tilted[keyPath: $0]) < 0.01 }, "a tilted head changes nothing")
+        precondition(measured([straight[1], straight[0], straight[3], straight[2], straight[4], straight[5]]).browRight == level.browRight, "sides from the picture, not from Vision's names")
+        precondition(RobotFaceMeasure.of(eyeA: [], eyeB: straight[1], browA: straight[2], browB: straight[3], innerLips: straight[4], outerLips: straight[5], confidence: 1, teeth: { 1 }) == nil)
+        precondition(measured(straight.enumerated().map { $0.offset == 4 ? ring(60, 30, 14, 2) : $0.element }).teeth == 0, "a closed mouth: no teeth asked")
+        // Teeth: white points inside the open mouth of a skin-coloured face; a dark mouth has none.
+        let lips = ring(60, 30, 20, 8).map { CGPoint(x: $0.x, y: $0.y) }, faceBox = CGRect(x: 30, y: 10, width: 60, height: 80)
+        let skinTone = (200.0, 150.0, 120.0)
+        let teethShown = RobotFaceMeasure.teeth(innerLips: lips, face: faceBox, height: 120) { x, y in (120 - 1 - y) > 26 && (120 - 1 - y) < 34 && x > 52 && x < 68 ? (235, 232, 228) : skinTone }
+        let darkMouth = RobotFaceMeasure.teeth(innerLips: lips, face: faceBox, height: 120) { x, y in (120 - 1 - y) > 26 && (120 - 1 - y) < 34 && x > 52 && x < 68 ? (40, 20, 20) : skinTone }
+        precondition(teethShown > 0.5 && darkMouth == 0, "teeth \(teethShown), dark \(darkMouth)")
+        precondition(RobotFaceMeasure.teeth(innerLips: ring(60, 30, 4, 2), face: faceBox, height: 120) { _, _ in (255, 255, 255) } == 0, "too few points inside")
+        print("PASS imitation as Looi: the calm face first, smile, laugh with the teeth, yawn, eyes closed, wink on its side, one brow up; measures straightened along the eyes")
 
         let wifi = RobotWiFiBluetooth.payload(ssid: "Casa Ada’s", password: "pàssword-123")!
         let pieces = RobotWiFiBluetooth.chunks(wifi)

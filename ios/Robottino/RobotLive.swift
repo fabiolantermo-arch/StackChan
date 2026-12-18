@@ -4,6 +4,7 @@ import UIKit
 @preconcurrency import AVFoundation
 import Vision
 import CoreML
+import CoreImage
 import PhotosUI
 import ImageIO
 import CoreBluetooth
@@ -77,10 +78,19 @@ final class RobotFaceDetector: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     var onPhoneFace: ((CGRect, Bool) -> Void)?
     private var last = 0.0
     private var yaw = 0.0, pitch = 0.0
+    /// The expression to copy, as Looi (RobotFaceMimic, 28 Nov 2026); one per detector, so a new imitation learns the calm face again.
+    private var mimic = RobotFaceMimic()
+    private let pictures = CIContext()
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let image = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         if onPhoneFace != nil { phoneFace(VNImageRequestHandler(cvPixelBuffer: image, orientation: .up), landscape: CVPixelBufferGetWidth(image) > CVPixelBufferGetHeight(image)) }
-        else { analyze(VNImageRequestHandler(cvPixelBuffer: image, orientation: .leftMirrored)) }
+        else {
+            guard CACurrentMediaTime() - last > 0.2 else { return }
+            // Upright and mirrored, as Vision saw it with .leftMirrored: the teeth are read from the same picture as the points.
+            let upright = CIImage(cvPixelBuffer: image).oriented(.leftMirrored)
+            guard let picture = pictures.createCGImage(upright, from: upright.extent) else { onFailure?(); return }
+            analyze(picture, mirrored: true)
+        }
     }
     /// Only where the face is, up to twenty times a second (owner, 10 Nov 2026): the largest face the camera is
     /// sure enough of. The head still takes one command at a time, about five a second.
@@ -92,12 +102,16 @@ final class RobotFaceDetector: NSObject, AVCaptureVideoDataOutputSampleBufferDel
         guard let face = request.results?.filter({ RobotFaceFollow.accepts(confidence: $0.confidence) }).max(by: { $0.boundingBox.height < $1.boundingBox.height }) else { onMissing?(); return }
         onPhoneFace?(face.boundingBox, landscape)
     }
+    /// The robot's camera looks at the owner: its picture is not mirrored.
     func robotFrame(_ image: CGImage) {
-        analyze(VNImageRequestHandler(cgImage: image, orientation: .up))
+        analyze(image, mirrored: false)
     }
     /// A webcam frame lent by the Mac to the Simulator: mirrored, like the iPhone front camera.
     func macFrame(_ image: CGImage) {
-        analyze(VNImageRequestHandler(cgImage: image, orientation: .upMirrored))
+        guard CACurrentMediaTime() - last > 0.2 else { return }
+        let mirrored = CIImage(cgImage: image).oriented(.upMirrored)
+        guard let picture = pictures.createCGImage(mirrored, from: mirrored.extent) else { onFailure?(); return }
+        analyze(picture, mirrored: true)
     }
     /// Face following: only where the face is (no landmarks, quicker). The robot paces its frames, and the
     /// panel analyses one at a time, so every frame that arrives is looked at. A face cut by the edge, a person
@@ -127,13 +141,18 @@ final class RobotFaceDetector: NSObject, AVCaptureVideoDataOutputSampleBufferDel
         }
         #endif
     }
-    private func analyze(_ handler: VNImageRequestHandler) {
+    /// `mirrored`: the picture is as in a mirror (the iPhone's front camera, the Mac's); the robot's is not.
+    private func analyze(_ image: CGImage, mirrored: Bool) {
         // At least 0.2 s between the end of one analysis and the next: a slow analysis never queues a burst.
         guard CACurrentMediaTime() - last > 0.2 else { return }
         defer { last = CACurrentMediaTime() }
+        let handler = VNImageRequestHandler(cgImage: image, orientation: .up)
         let request = VNDetectFaceLandmarksRequest(); Self.prepare(request)
         do { try handler.perform([request]) } catch { onFailure?(); return }
-        guard let face = request.results?.max(by: { $0.boundingBox.width < $1.boundingBox.width }), face.confidence > 0.8 else { onMissing?(); return }
+        guard let face = request.results?.max(by: { $0.boundingBox.width < $1.boundingBox.width }), face.confidence > 0.8 else { _ = mimic.update(nil, at: CACurrentMediaTime()); onMissing?(); return }
+        // Looi's nine measures (sides of the picture), turned to mirror terms for the robot's camera.
+        // A face without its points counts as no face (third review, 28 Nov 2026: the last expression, a laugh, stayed).
+        if let marks = face.landmarks, let measure = Self.measure(marks, face: face, in: image) { _ = mimic.update(mirrored ? measure : measure.mirrored, at: CACurrentMediaTime()) } else { _ = mimic.update(nil, at: CACurrentMediaTime()) }
         func openness(_ region: VNFaceLandmarkRegion2D?, factor: CGFloat, fallback: Double = 1) -> Double {
             guard let points = region?.normalizedPoints, points.count >= 3 else { return fallback }
             let x = points.map(\.x), y = points.map(\.y), width = (x.max() ?? 0) - (x.min() ?? 0)
@@ -143,8 +162,34 @@ final class RobotFaceDetector: NSObject, AVCaptureVideoDataOutputSampleBufferDel
         let newYaw = min(10, max(-10, (face.yaw?.doubleValue ?? 0) * 180 / .pi * 0.5))
         let newPitch = min(10, max(-10, (face.pitch?.doubleValue ?? 0) * 180 / .pi * 0.5))
         yaw = yaw * 0.65 + newYaw * 0.35; pitch = pitch * 0.65 + newPitch * 0.35
-        let pose = RobotFacePose(yaw: yaw, pitch: pitch, leftEye: openness(face.landmarks?.leftEye, factor: 0.25), rightEye: openness(face.landmarks?.rightEye, factor: 0.25), mouth: openness(face.landmarks?.innerLips, factor: 0.5, fallback: 0))
+        let pose = RobotFacePose(yaw: yaw, pitch: pitch, leftEye: openness(face.landmarks?.leftEye, factor: 0.25), rightEye: openness(face.landmarks?.rightEye, factor: 0.25), mouth: openness(face.landmarks?.innerLips, factor: 0.5, fallback: 0), expression: mimic.shown)
         if pose.valid() { onPose?(pose) }
+    }
+    /// The points of Vision in pixels (origin at the bottom left), and the teeth read from the picture only for an open mouth.
+    private static func measure(_ marks: VNFaceLandmarks2D, face: VNFaceObservation, in image: CGImage) -> RobotFaceMeasure? {
+        let size = CGSize(width: image.width, height: image.height)
+        func points(_ region: VNFaceLandmarkRegion2D?) -> [CGPoint] { region.map { $0.pointsInImage(imageSize: size) } ?? [] }
+        let inner = points(marks.innerLips), box = VNImageRectForNormalizedRect(face.boundingBox, image.width, image.height)
+        return RobotFaceMeasure.of(eyeA: points(marks.leftEye), eyeB: points(marks.rightEye), browA: points(marks.leftEyebrow), browB: points(marks.rightEyebrow),
+                                   innerLips: inner, outerLips: points(marks.outerLips), confidence: Double(face.confidence)) {
+            // Only the face's box, lips included (third review, 28 Nov 2026: the whole camera picture, megabytes, was
+            // redrawn at every open mouth). Vision's points start at the bottom; the picture's rows at the top.
+            let lipsX = inner.map(\.x), lipsY = inner.map(\.y)
+            let left = max(0, Int(floor(min(box.minX, lipsX.min() ?? box.minX)))), right = min(image.width, Int(ceil(max(box.maxX, lipsX.max() ?? box.maxX))))
+            let top = max(0, image.height - Int(ceil(max(box.maxY, lipsY.max() ?? box.maxY)))), bottom = min(image.height, image.height - Int(floor(min(box.minY, lipsY.min() ?? box.minY))))
+            guard right > left, bottom > top, let part = image.cropping(to: CGRect(x: left, y: top, width: right - left, height: bottom - top)) else { return 0 }
+            let width = part.width, rows = part.height
+            var pixels = [UInt8](repeating: 0, count: width * rows * 4)
+            let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+                guard let context = CGContext(data: bytes.baseAddress, width: width, height: rows, bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                context.draw(part, in: CGRect(x: 0, y: 0, width: width, height: rows)); return true
+            }
+            guard drawn else { return 0 }
+            return RobotFaceMeasure.teeth(innerLips: inner, face: box, height: image.height) { x, y in
+                let i = (max(0, min(rows - 1, y - top)) * width + max(0, min(width - 1, x - left))) * 4
+                return (Double(pixels[i]), Double(pixels[i + 1]), Double(pixels[i + 2]))
+            }
+        }
     }
 }
 
@@ -158,20 +203,22 @@ final class RobotHandDetector: @unchecked Sendable {
     /// Second try (the same evening, «continua a trovarmi il pollice su e non il pollice in giù»): Vision also fits an
     /// upright hand onto a hand upside down, and a thumb down was read as a thumb up. A thumb up is now looked at upside
     /// down too, and the reading Vision is surer of wins (RobotHandGesture.thumbWay); both are shown in «Vedo: …».
-    func hand(in image: CGImage) -> (shape: RobotHandGesture.Shape?, x: Double?, seen: String?)? {
+    /// `size`: the palm's length (wrist to the middle finger's root) in widths of the picture: it grows as the hand comes nearer.
+    /// `open`: at least two long fingers stretched (false: a fist; nil: not seen well enough to tell).
+    func hand(in image: CGImage) -> (shape: RobotHandGesture.Shape?, x: Double?, seen: String?, size: Double?, open: Bool?)? {
         guard let first = hand(in: image, orientation: .up) else { return nil }
         guard first.shape == nil || first.shape == .thumbsUp, let turned = hand(in: image, orientation: .down) else { return strip(first) }
         let shape = RobotHandGesture.thumbWay(upright: first.shape, uprightSure: first.sure, turned: turned.shape, turnedSure: turned.sure)
         guard shape == .thumbsDown else { return strip(first) }
         let sure = String(format: "%.2f su %.2f", turned.sure, first.sure)
-        return (.thumbsDown, turned.x.map { 1 - $0 } ?? first.x, "Vedo: pollice in giù (mano letta capovolta, sicurezza \(sure)).")
+        return (.thumbsDown, turned.x.map { 1 - $0 } ?? first.x, "Vedo: pollice in giù (mano letta capovolta, sicurezza \(sure)).", turned.size ?? first.size, false)
     }
-    private func strip(_ r: (shape: RobotHandGesture.Shape?, x: Double?, seen: String?, sure: Double)) -> (shape: RobotHandGesture.Shape?, x: Double?, seen: String?) { (r.shape, r.x, r.seen) }
+    private func strip(_ r: (shape: RobotHandGesture.Shape?, x: Double?, seen: String?, sure: Double, size: Double?, open: Bool?)) -> (shape: RobotHandGesture.Shape?, x: Double?, seen: String?, size: Double?, open: Bool?) { (r.shape, r.x, r.seen, r.size, r.open) }
     /// `sure`: how sure Vision is of the hand (0…1), to choose between the picture upright and upside down.
-    private func hand(in image: CGImage, orientation: CGImagePropertyOrientation) -> (shape: RobotHandGesture.Shape?, x: Double?, seen: String?, sure: Double)? {
+    private func hand(in image: CGImage, orientation: CGImagePropertyOrientation) -> (shape: RobotHandGesture.Shape?, x: Double?, seen: String?, sure: Double, size: Double?, open: Bool?)? {
         let request = VNDetectHumanHandPoseRequest(); request.maximumHandCount = 1
         do { try VNImageRequestHandler(cgImage: image, orientation: orientation).perform([request]) } catch { return nil }
-        guard let observation = request.results?.first, let points = try? observation.recognizedPoints(.all) else { return (nil, nil, nil, 0) }
+        guard let observation = request.results?.first, let points = try? observation.recognizedPoints(.all) else { return (nil, nil, nil, 0, nil, nil) }
         let sure = Double(observation.confidence)
         // A joint Vision is not sure of is no joint: half a hand gives no gesture.
         func at(_ joint: VNHumanHandPoseObservation.JointName) -> RobotHandGesture.Point? {
@@ -183,7 +230,7 @@ final class RobotHandDetector: @unchecked Sendable {
               let middleMCP = at(.middleMCP), let middlePIP = at(.middlePIP), let middleTip = at(.middleTip) else {
             // Not enough of the hand for its shape, but where it is still counts for a wave: any fingertip, or the wrist.
             let tips = [VNHumanHandPoseObservation.JointName.indexTip, .middleTip, .ringTip, .littleTip].compactMap { at($0)?.x }
-            return (nil, tips.isEmpty ? at(.wrist)?.x : tips.reduce(0, +) / Double(tips.count), "Vedo una mano, ma non abbastanza bene: avvicinala o fai più luce.", sure)
+            return (nil, tips.isEmpty ? at(.wrist)?.x : tips.reduce(0, +) / Double(tips.count), "Vedo una mano, ma non abbastanza bene: avvicinala o fai più luce.", sure, nil, nil)
         }
         // Ring and little finger are the first Vision loses in a small picture (a fist seen from the side): when one is
         // missing it is taken as doing what the middle finger does.
@@ -192,7 +239,7 @@ final class RobotHandDetector: @unchecked Sendable {
                                          middleMCP: middleMCP, middlePIP: middlePIP, middleTip: middleTip, ringPIP: ringPIP, ringTip: ringTip, littlePIP: littlePIP, littleTip: littleTip)
         // Where the hand is: the tip of the middle finger, the part that moves most in a wave from the wrist.
         let aspect = Double(image.width) / Double(max(1, image.height))
-        return (RobotHandGesture.shape(hand, aspect: aspect), middleTip.x, RobotHandGesture.reading(hand, aspect: aspect).map(RobotHandGesture.describe), sure)
+        return (RobotHandGesture.shape(hand, aspect: aspect), middleTip.x, RobotHandGesture.reading(hand, aspect: aspect).map(RobotHandGesture.describe), sure, RobotHandGesture.size(hand, aspect: aspect), RobotHandGesture.open(hand, aspect: aspect))
     }
 }
 
@@ -377,8 +424,9 @@ final class RobotCallPackerBox { var value = RobotCallAudio.Packer() }
                     guard let self, self.gestureGeneration == generation else { return }
                     self.gestureBusy = false
                     guard let seen else { self.gestureNote = "Analisi della mano non disponibile."; return }
-                    if let x = seen.x { self.onHandAt?(x) }
-                    if let kind = self.gestureWatch.feed(seen.shape, x: seen.x, at: now) { self.gestureNote = "Gesto: \(RobotGestureWatch.label(kind))"; self.onGesture?(kind) }
+                    // The Force follows only an open hand (as Looi): a fist sends nothing, and the robot lets go (force-follow.js handLostMs).
+                    if let x = seen.x, seen.open != false { self.onHandAt?(x) }
+                    if let kind = self.gestureWatch.feed(seen.shape, x: seen.x, size: seen.size, at: now) { self.gestureNote = "Gesto: \(RobotGestureWatch.label(kind))"; self.onGesture?(kind) }
                     else if let read = seen.seen { self.gestureSeen = read } else { self.gestureSeen = "Nessuna mano: mostrala alla camera del robot." }
                 }
             }
@@ -391,7 +439,7 @@ final class RobotCallPackerBox { var value = RobotCallAudio.Packer() }
         }
     }
     private func configureDetector(_ detector: RobotFaceDetector, generation: UUID) {
-        detector.onPose = { [weak self] pose in Task { @MainActor in guard let self, self.mirroring, self.faceGeneration == generation else { return }; self.faceNote = "Viso rilevato"; self.onFace?(pose) } }
+        detector.onPose = { [weak self] pose in Task { @MainActor in guard let self, self.mirroring, self.faceGeneration == generation else { return }; self.faceNote = pose.expression == .neutral ? "Viso rilevato" : "Imito: \(pose.expression.title)"; self.onFace?(pose) } }
         detector.onFailure = { [weak self] in Task { @MainActor in guard let self, self.mirroring, self.faceGeneration == generation else { return }; self.faceNote = "Analisi del viso non disponibile." } }
         detector.onMissing = { [weak self] in Task { @MainActor in guard let self, self.mirroring, self.faceGeneration == generation else { return }; self.faceNote = "Viso non rilevato: guarda la camera e avvicinati." } }
     }
@@ -710,7 +758,7 @@ struct RobotLivePanel: View {
             media.onFace = { pose in
                 guard !mirrorBusy, live.ready, live.pendingCount == 0 else { return }; mirrorBusy = true
                 let faceSession = media.faceSessionID
-                Task { defer { mirrorBusy = false }; guard media.mirroring, media.faceSessionID == faceSession else { return }; do { try await live.command("mirror", values: ["yaw":pose.yaw,"pitch":pose.pitch,"leftEye":pose.leftEye,"rightEye":pose.rightEye,"mouth":pose.mouth,"followHead":followHead && live.status?.motionEnabled == true]) } catch { media.note = error.localizedDescription } }
+                Task { defer { mirrorBusy = false }; guard media.mirroring, media.faceSessionID == faceSession else { return }; do { try await live.command("mirror", values: ["yaw":pose.yaw,"pitch":pose.pitch,"leftEye":pose.leftEye,"rightEye":pose.rightEye,"mouth":pose.mouth,"followHead":followHead && live.status?.motionEnabled == true,"expression":pose.expression.rawValue]) } catch { media.note = error.localizedDescription } }
             }
             // One command at a time, and only for a change of 2° or more: the newest angle wins.
             media.onGesture = { kind in
@@ -770,27 +818,53 @@ struct RobotLivePanel: View {
     private func stopEverything() { operationRevision = UUID(); operationRunning = false; media.stopAll(); live.disconnect(); cameraOn = false; screenOn = false; mirrorBusy = false; followBusy = false; aimBusy = false; lastAim = nil }
 }
 
-/// «Esplora» (owner, 23 Nov 2026), above the rover keys, on the same link: one key that starts or stops (RobotExploreKey).
-struct RobotExplorePad: View {
+/// «Esplora» (owner, 23 Nov 2026; moved on 29 Nov 2026: «Il tasto di esplorazione spostalo nella sezione robot. All'inizio,
+/// fallo piccolino. Appena sopra robot collegato»): a small key at the top of the Robot tab's link section, on the app's
+/// shared link; one key that starts or stops (RobotExploreKey). Only a refusal is written next to it.
+struct RobotExploreButton: View {
     @ObservedObject var live: RobotLiveClient
+    @EnvironmentObject var store: RobotStore
+    @Environment(\.scenePhase) private var scenePhase
+    /// The service's own status (`/api/robot/status`), read every 2 s while the keys are on screen (owner, 29 Nov 2026,
+    /// 21:02: «Sto cliccando inizia chiamata dall'app ma non va»: the shared link stayed «In pausa» or with an old status
+    /// for minutes). The keys show and use it; a command goes on the shared link when it is ready, else on a link of
+    /// their own for the occasion (robotQuickCommand, as the switches of this tab).
+    @State private var cloud: RobotLiveStatus?
+    @StateObject private var own = RobotLiveClient()
     @State private var busy = false
     @State private var note = ""
     var body: some View {
-        let exploring = live.status?.exploring == true, rover = live.status?.rover == true
-        Section("Esplora") {
-            Button {
-                busy = true; note = ""
-                Task { @MainActor in
-                    defer { busy = false }
-                    do { try await live.command("explore", values: RobotExploreKey.command(exploring: exploring)) }
-                    catch { note = RobotExploreKey.refused(error) }
-                }
-            } label: {
+        let state = RobotTalkKey.state(link: live.ready ? live.status : nil, cloud: cloud)
+        let exploring = state?.exploring == true, talking = state?.conversation == true
+        let usable = !busy && state?.connected == true && state?.hardwareVerified == true
+        HStack {
+            Button { send("explore", RobotExploreKey.command(exploring: exploring)) } label: {
                 Label(RobotExploreKey.title(exploring: exploring), systemImage: exploring ? "stop.circle" : "binoculars")
-                    .frame(maxWidth: .infinity)
-            }.buttonStyle(.borderedProminent).disabled(busy)
-            Text(note.isEmpty ? RobotExploreKey.note(exploring: exploring, rover: rover) : note).font(.caption)
-        }.disabled(!live.ready || live.status?.hardwareVerified != true)
+            }.buttonStyle(.bordered).controlSize(.small).disabled(!usable)
+            // «Inizia chiamata» beside it (owner, 29 Nov 2026), same size: the robot's conversation on or off (RobotTalkKey).
+            Button { send("talk", RobotTalkKey.command(talking: talking)) } label: {
+                Label(RobotTalkKey.title(talking: talking), systemImage: talking ? "phone.down" : "phone")
+            }.buttonStyle(.bordered).controlSize(.small).disabled(!usable)
+            if !note.isEmpty { Text(note).font(.caption) }
+        }
+        .task { while !Task.isCancelled { await refresh(); try? await Task.sleep(nanoseconds: 2_000_000_000) } }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { own.disconnect() } }
+    }
+    @MainActor private func refresh() async {
+        guard !store.token.isEmpty, let data = try? await store.request("api/robot/status"),
+              let status = try? JSONDecoder().decode(RobotLiveStatus.self, from: data) else { return }
+        cloud = status
+    }
+    @MainActor private func send(_ action: String, _ values: [String: Any]) {
+        guard !busy else { return }
+        busy = true; note = ""
+        Task { @MainActor in
+            defer { busy = false; own.disconnect() }
+            do {
+                try await robotQuickCommand(own, token: store.token, action: action, values: values, active: { scenePhase == .active }) { _ in }
+                try? await Task.sleep(nanoseconds: 700_000_000); await refresh()
+            } catch { note = RobotExploreKey.refused(error) }
+        }
     }
 }
 
@@ -798,6 +872,7 @@ struct RobotExplorePad: View {
 struct RobotRoverPad: View {
     @ObservedObject var live: RobotLiveClient
     @State private var roverMove: RobotRoverKeys.Move?
+    @State private var roverSpeed: Int?  // the joystick's speed, nil for the side keys (RobotRoverStick.speed)
     @State private var roverTask: Task<Void, Never>?
     @State private var roverNote = ""
     /// After a refused move, nothing more is sent until the finger is lifted (no stream of failing commands).
@@ -809,7 +884,7 @@ struct RobotRoverPad: View {
     /// the moves still being sent). Going back to false always recentres the knob and stops.
     @GestureState private var stickHeld = false
     @GestureState private var keyHeld = false
-    private let stickSize: CGFloat = 190, knobSize: CGFloat = 70
+    private let stickSize: CGFloat = 270, knobSize: CGFloat = 84  // owner, 27 Nov 2026: «troppo piccolo» (was 190 and 70)
     private var travel: CGFloat { (stickSize - knobSize) / 2 }
     var body: some View {
         Section("Rover") {
@@ -847,6 +922,7 @@ struct RobotRoverPad: View {
             knob = CGSize(width: dx * scale, height: dy * scale)
             guard !roverBlocked else { return }
             let move = RobotRoverStick.move(dx: dx, dy: dy, travel: travel)
+            roverSpeed = RobotRoverStick.speed(dx: dx, dy: dy, travel: travel)
             if move != roverMove { if let move { startRover(move) } else { stopRover() } }
         }.onEnded { _ in released() })
         .accessibilityElement().accessibilityLabel("Joystick del rover")
@@ -868,7 +944,7 @@ struct RobotRoverPad: View {
         VStack(spacing: 2) { Image(systemName: RobotRoverKeys.symbol(move)).font(.title3); Text(text).font(.caption2) }
             .frame(width: 84, height: 52).background(roverMove == move ? Color.accentColor.opacity(0.35) : Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
             .accessibilityLabel(RobotRoverKeys.label(move)).accessibilityAddTraits(.isButton)
-            .highPriorityGesture(DragGesture(minimumDistance: 0).updating($keyHeld) { _, held, _ in held = true }.onChanged { _ in if !roverBlocked, roverMove != move { startRover(move) } }.onEnded { _ in released() })
+            .highPriorityGesture(DragGesture(minimumDistance: 0).updating($keyHeld) { _, held, _ in held = true }.onChanged { _ in if !roverBlocked, roverMove != move { roverSpeed = nil; startRover(move) } }.onEnded { _ in released() })
     }
     /// One key of the gripper (owner, 15 Nov 2026): a tap, one command; the wheels are not touched.
     private func gripKey(_ move: RobotRoverKeys.Move) -> some View {
@@ -896,7 +972,7 @@ struct RobotRoverPad: View {
                 // The stop always goes, whatever is waiting (code review, 19 Nov 2026: with two commands waiting
                 // «Ferma» sent nothing and said nothing).
                 if move == .stop || live.pendingCount < 2 {
-                    do { try await live.command("rover", values: RobotRoverKeys.command(move)); moved = true }
+                    do { try await live.command("rover", values: RobotRoverKeys.command(move, speed: roverSpeed)); moved = true }
                     catch {
                         if RobotRoverKeys.retries(move, refused: refused, moved: moved) { refused += 1; roverNote = "Aspetto che la testa guardi davanti…" }
                         else { roverNote = "Il robot non ha mosso il rover: \(error.localizedDescription). Può esserci un ostacolo davanti, la testa girata, il robot sollevato o il rover spento: guarda lo schermo del robot."; roverMove = nil; roverBlocked = true; return }

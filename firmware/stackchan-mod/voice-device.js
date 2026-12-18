@@ -6,7 +6,7 @@ import Modules from 'modules';
 import AudioIn from 'embedded:io/audio/in';
 import AudioOut from 'pins/audioout';
 import {exploreCommand} from 'robottino-explore';
-import {parseVoiceEvent,roomMessage,ulawEncode,pongMessage,memoryMessage,clearPlaybackMessage,isMemoryPhrase,VoiceTurns,replyMood,timerCommand,headCommand,roverCommand,replyHeadCommand,replyFaceCommand,faceCommand,seeCommand,replySee,MouthTrack,toolResultMessage,agendaMessage,noticeMessage} from 'robottino-voice-wire';
+import {parseVoiceEvent,roomMessage,ulawEncode,pongMessage,memoryMessage,clearPlaybackMessage,isMemoryPhrase,VoiceTurns,replyMood,timerCommand,headCommand,roverCommand,replyHeadCommand,replyFaceCommand,faceCommand,seeCommand,replySee,MouthTrack,toolResultMessage,agendaMessage,noticeMessage,callCommand} from 'robottino-voice-wire';
 import {MOUTH_LEVELS,LIPS,lipsBetween} from 'robottino-portrait-state';
 
 // The JavaScript memory is fixed (256 KB, shared with face and menus): when it runs out the robot
@@ -54,21 +54,24 @@ const THINK_MS=8000; // head lights: your words were heard and the reply has not
 // search, told by the server when it starts and ends, and the picture of «cos'è questo?», told by mod.js. The light
 // stays until the answer starts to play (or WORK_AFTER_MS after the work ended), never longer than WORK_MS.
 const WORK_MS={search:30000,look:20000},WORK_AFTER_MS=3000,LOOK_SENT_MS=800;
+// The call ends after SILENCE_MS with nothing said or heard (30 s until 29 Nov 2026; owner, 20:57: «Se ci mette più di
+// 30 secondi a cercare un oggetto, mi si chiude la chiamata. Aumentiamo a 40 il tempo massimo di stand-by»).
+const SILENCE_MS=40000;
 
 // Conversation with the AI provider through the robot's own microphone and speaker.
-// One conversation at a time; ends on request, after 30 s of silence or when the
+// One conversation at a time; ends on request, after SILENCE_MS (40 s) of silence or when the
 // cloud closes it (5-minute limit). Audio is never stored.
 export function createVoiceDevice(robot,hooks){
   // The face shown on the screen (owner, 9 Nov 2026): the Worker makes the agent speak of itself in the feminine
   // for the two girls and in the masculine for the white robot. Only the three known ids are sent.
   const faceQuery=()=>{let style;try{style=hooks.faceStyle?.();}catch{}return ['portrait','white','redhead','curly'].includes(style)?'&face='+style:'';};
-  let socket,microphone,speaker,releaseAudio,timer,drainTimer,provider,turns,rates,closed=true,connected=false,lastActivity=0,exploring=false,lastPlayback,mouth=0,pending;
+  let socket,microphone,speaker,releaseAudio,timer,drainTimer,provider,turns,rates,closed=true,connected=false,lastActivity=0,exploring=false,finding=false,lastPlayback,mouth=0,pending,pictureAt,pictureRaw=false;
   // The Wi-Fi stays awake for the whole conversation (socket.js lowLatency): the voice does not wait for the radio.
   let radio;
   // inFlight: segments in the driver's queue. The driver reads their memory directly, so JavaScript must keep
   // a reference until each one has been played, or the garbage collector could free it mid-playback.
   let segments=[],inFlight=[],queuedMs=0,audibleQueued=0,enqueued=0,started=0,waiting=true,lastCallbackAt,lastFrameAt,nextSegment=1,mouthTimer,mouthPlan,mouthTrack=new MouthTrack();
-  let speakerVolume=1,testDone,testing=false,micOpenedAt,buffer=new Uint8Array(0),discarding,reply='',gestured=false,tagged,workerTools=false,mood='neutral',starting=false,cancelStart=false,heardAt,unheard,unfaced,work;
+  let speakerVolume=1,testDone,testing=false,micOpenedAt,buffer=new Uint8Array(0),discarding,reply='',gestured=false,tagged,workerTools=false,mood='neutral',starting=false,cancelStart=false,heardAt,unheard,unfaced,work,saidBefore;
   let audioChangedAt,audioWindow=0,greetingTimer;
   const audioChanged=ms=>{audioChangedAt=Time.ticks;audioWindow=ms;};
   // The host encodes A-law natively (ChatAudioIO/Codecs): the microphone costs no JavaScript per sample.
@@ -197,6 +200,20 @@ export function createVoiceDevice(robot,hooks){
   };
   const closeMicrophone=()=>{try{microphone?.close();}catch{}microphone=undefined;buffer=new Uint8Array(0);};
   // Listening turn: speaker closed, microphone open.
+  // One piece of the microphone (chunk bytes of PCM) to the call, or dropped. Slow network: drop audio rather than fill
+  // the memory. While a big picture goes out (RGB565 rows: «cos'è questo?», «Esplora», «cerca la bottiglia») the
+  // microphone gives way to it: on a weak Wi-Fi it kept 14–17 KB waiting and a piece of the picture, sent only under
+  // PICTURE_BACKLOG, never left (23 Nov 2026, «explore look failed»; 29 Nov 2026, 13:14, each view 4–9 s). A JPEG
+  // picture (a few KB, 29 Nov 2026) needs no room made: giving way to it dropped up to half the owner's voice (14:55).
+  const micPiece=part=>{
+    const backlog=socket?.bufferedAmount??0;
+    const yielding=pictureRaw&&(work?.kind==='look'&&work.sent===undefined||pictureAt!==undefined&&Time.delta(pictureAt)<PICTURE_YIELD_MS);
+    if(backlog>(yielding?PICTURE_BACKLOG:MAX_BACKLOG)){stats.d++;return;}
+    // A-law at the call's own rate (29 Nov 2026: 8 kHz was tried and taken back; the agent understood nothing of
+    // it, and halving it in JavaScript held the robot up; see docs/progress.md).
+    let law;if(alaw){law=new Uint8Array(part.byteLength>>1);alaw.toAlaw(part,law);}else law=ulawEncode(part);
+    stats.b=Math.max(stats.b,backlog);send(law);stats.m++;
+  };
   const openMicrophone=()=>{
     // The reply has been said (owner, 16 Nov 2026: «quando smette di parlare torna alla posa sorridente, invece deve
     // tornare alla posa neutra»): its mood, which kept the happy face while it spoke, ends with it, not only when the
@@ -210,20 +227,18 @@ export function createVoiceDevice(robot,hooks){
       // announced size can fail with "invalid size".
       const data=this.read();if(!data||Time.delta(micOpenedAt)<MIC_SETTLE_MS)return;
       {const now=Time.ticks;if(micWindow.last!==undefined)micWindow.gap=Math.max(micWindow.gap,now-micWindow.last);micWindow.last=now;micWindow.bytes+=data.byteLength;}
-      const bytes=new Uint8Array(data),joined=new Uint8Array(buffer.byteLength+bytes.byteLength);joined.set(buffer);joined.set(bytes,buffer.byteLength);buffer=joined;
-      // One pass over what arrived (with the host's one-second microphone buffer a read can be 20 KB and more after a
-      // pause): each piece is copied once, the rest once at the end.
-      let at=0;
-      for(;buffer.byteLength-at>=chunk;at+=chunk){
-        const part=buffer.slice(at,at+chunk),backlog=socket?.bufferedAmount??0;
-        // Slow network: drop audio rather than fill the memory. While a picture is going out («cos'è questo?»,
-        // «Esplora») the microphone gives way to it: on a weak Wi-Fi it kept 14–17 KB waiting and a piece of the
-        // picture, sent only under PICTURE_BACKLOG, never left (23 Nov 2026, «explore look failed»).
-        if(backlog>(work?.kind==='look'&&work.sent===undefined?PICTURE_BACKLOG:MAX_BACKLOG)){stats.d++;continue;}
-        let law;if(alaw){law=new Uint8Array(chunk>>1);alaw.toAlaw(part,law);}else law=ulawEncode(part);
-        stats.b=Math.max(stats.b,backlog);send(law);stats.m++;
+      // One pass over what arrived, never a copy of all of it (29 Nov 2026, 14:55: after a one-second pause while the
+      // search's photo was drawn, a 32 KB read was joined into a second 32 KB copy and the robot ran out of memory,
+      // «Chunk allocation: 32904 bytes failed», restarting with the photo half shown). What was left from the last read
+      // (less than a piece) is finished first; each piece is then copied alone, and only the new rest is kept.
+      const bytes=new Uint8Array(data);let at=0;
+      if(buffer.byteLength){
+        const need=chunk-buffer.byteLength;
+        if(bytes.byteLength<need){const kept=new Uint8Array(buffer.byteLength+bytes.byteLength);kept.set(buffer);kept.set(bytes,buffer.byteLength);buffer=kept;stats.h=Math.max(stats.h,Time.ticks-began);return;}
+        const first=new Uint8Array(chunk);first.set(buffer);first.set(bytes.subarray(0,need),buffer.byteLength);micPiece(first);at=need;
       }
-      if(at)buffer=buffer.slice(at);
+      for(;bytes.byteLength-at>=chunk;at+=chunk)micPiece(bytes.slice(at,at+chunk));
+      buffer=bytes.slice(at);
       stats.h=Math.max(stats.h,Time.ticks-began);
     }catch(error){failLater('mic',error);}}});
     if(microphone.sampleRate!==inputRate||microphone.channels!==1||microphone.bitsPerSample!==16)throw Error('audio_format');
@@ -302,7 +317,7 @@ export function createVoiceDevice(robot,hooks){
     // The speaker goes back to the host only once it is really closed.
     const finish=()=>{closeLater?.();try{release?.();}catch{}};
     if(closeLater)Timer.set(finish,SPEAKER_SETTLE_MS);else finish();
-    dropReply();rates=undefined;reply='';gestured=false;tagged=undefined;mood='neutral';discarding=undefined;unheard=undefined;unfaced=undefined;work=undefined;exploring=false;
+    dropReply();rates=undefined;reply='';gestured=false;tagged=undefined;mood='neutral';discarding=undefined;unheard=undefined;unfaced=undefined;work=undefined;exploring=false;finding=false;
     try{socket?.close();}catch{}socket=undefined;
     const held=radio;radio=undefined;held?.close();
     hooks.ended(reason);
@@ -367,7 +382,9 @@ export function createVoiceDevice(robot,hooks){
         // followed a turn with no words, and the robot stayed silent until the 30 s limit (13 Nov 2026, 23:36: no
         // greeting and nothing heard). So the microphone waits for the greeting: it opens when the greeting has been
         // said (the usual end of a reply), or after hooks.greetingMs with no greeting at all.
-        {const wait=provider==='elevenlabs'?Number(hooks.greetingMs)||0:0;
+        // Opened by a voice (start(said)): what was heard goes first, and the microphone at once (no greeting comes).
+        if(saidBefore&&provider==='elevenlabs'){const pieces=saidBefore;saidBefore=undefined;for(const piece of pieces)send(piece);if(typeof trace==='function')trace(`[robottino] voice heard first ${pieces.length} pieces\n`);openMicrophone();}
+        else{saidBefore=undefined;const wait=provider==='elevenlabs'?Number(hooks.greetingMs)||0:0;
           if(wait>0)greetingTimer=Timer.set(()=>{greetingTimer=undefined;if(!closed&&!speaker&&!microphone)listen('greeting');},wait);
           else openMicrophone();}
         lastActivity=Time.ticks;hooks.listening();return;
@@ -375,6 +392,8 @@ export function createVoiceDevice(robot,hooks){
       case 'interrupt':dropReply();discarding=undefined;lastActivity=Time.ticks;endReply();if(speaker)openMicrophone();return;
       case 'pong':send(pongMessage(event.id));return;
       case 'search':if(event.active)work={kind:'search',at:Time.ticks};else if(work?.kind==='search')work.done=Time.ticks;return;
+      case 'find':lastActivity=Time.ticks;hooks.findAnswer?.(event);return;
+      case 'explored':lastActivity=Time.ticks;hooks.explored?.(event.said);return;
       case 'user':case 'assistant':{
         lastActivity=Time.ticks;if(event.type==='user')stats.u++;else stats.g++;const sentence=turns.apply(event);
         if(event.type==='user'){discarding=undefined;if(reply)endReply();if(!speaker&&microphone)heardAt=Time.ticks;}
@@ -393,6 +412,10 @@ export function createVoiceDevice(robot,hooks){
         if(!sentence)return;
         // With the rover answering, its sentences go to the rover first (15 Nov 2026): the head does not also turn.
         const timer=timerCommand(sentence),see=!timer&&event.type==='user'&&seeCommand(sentence);
+        // «Chiudi conversazione», «ferma» (voice-wire.js callCommand, 29 Nov 2026): the call ends here, and with «ferma»
+        // everything the robot is doing stops first (mod.js). Before every other command: «ferma» is no longer the rover's.
+        const call=event.type==='user'?callCommand(sentence):null;
+        if(call){unheard=unfaced=undefined;if(typeof trace==='function')trace(`[robottino] heard ${call==='stop'?'stop everything':'close the call'}\n`);try{hooks.call?.(call);}catch{}stop('user');return;}
         // «Esplora la stanza», «basta esplorare» (explore.js, 23 Nov 2026): taken by mod.js, with the rover or, without
         // it, standing still while the owner carries the robot. Before the faces: «basta» is also «basta facce».
         const roaming=timer||see||event.type!=='user'?null:exploreCommand(sentence);
@@ -414,7 +437,8 @@ export function createVoiceDevice(robot,hooks){
       case 'tool':{
         unheard=undefined;unfaced=undefined;
         const id=event.id,session=pending;
-        const answer=result=>{if(!closed&&pending===session)send(toolResultMessage(id,result));};
+        // A search that starts (find.js) holds the silence limit from now, not from its first question a row later.
+        const answer=result=>{if(closed||pending!==session)return;if(event.command?.tool==='find'&&result?.ok===true){finding=true;lastActivity=Time.ticks;}send(toolResultMessage(id,result));};
         let done;try{done=hooks.tool?hooks.tool(event.command):{ok:false,code:'closed'};}catch{done={ok:false,code:'closed'};}
         Promise.resolve(done).then(answer,()=>answer({ok:false,code:'closed'}));return;
       }
@@ -425,9 +449,11 @@ export function createVoiceDevice(robot,hooks){
       case 'error':stop('provider_error');return;
     }
   };
-  async function start(){
+  // said: what the robot heard just before a voice opened this conversation (voice-before.js pieces, «senza ripetere»,
+  // 28 Nov 2026): sent first, with &heard=1; then no greeting, and the microphone opens at once.
+  async function start(said){
     if(!closed||starting)return false;
-    resetStats();
+    resetStats();saidBefore=alaw&&Array.isArray(said)&&said.length?said:undefined;
     const token=Preference.get('robottino','deviceToken');
     if(Preference.get('robottino','verified')!==true)throw Error('hardware_unverified');
     if(typeof token!=='string'||token.length<32)throw Error('missing_credential');
@@ -444,7 +470,7 @@ export function createVoiceDevice(robot,hooks){
     for(let waited=0;waited<1500&&hooks.motionBusy?.();waited+=20)await new Promise(resolve=>Timer.set(resolve,20));
     if(closed||pending!==current)return false;
     // A failure here must still give the speaker back to the host.
-    try{socket=new Client({host:'robottino-stackchan.example.workers.dev',port:443,path:'/api/robot/voice?audio=ima&lips=1'+(alaw?'&mic=alaw':'')+faceQuery()+(hooks.tool?'&tools=1':'')+(hooks.roverReady?.()?'&rover=1':'')+(hooks.explore?'&explore=1':''),headers:['Authorization','Bearer '+token]});}catch{stop('error');return false;}
+    try{socket=new Client({host:'robottino-stackchan.example.workers.dev',port:443,path:'/api/robot/voice?audio=ima&lips=1'+(alaw?'&mic=alaw':'')+faceQuery()+(hooks.tool?'&tools=1':'')+(hooks.roverReady?.()?'&rover=1':'')+(hooks.explore?'&explore=1':'')+(hooks.exploreWanted?.()?'&exploring=1':'')+(hooks.findAnswer?'&find=1':'')+(saidBefore?'&heard=1':''),headers:['Authorization','Bearer '+token]});}catch{stop('error');return false;}
     socket.callback=(type,value)=>{
       if(closed)return;
       try{
@@ -462,7 +488,7 @@ export function createVoiceDevice(robot,hooks){
       if(!rates&&Time.delta(lastActivity)>10000)stop('connect_timeout');
       // Not while exploring (owner, 23 Nov 2026: «quando è in esplorazione non deve esserci il timer dei 30 secondi
       // di silenzio»): the owner carries the robot around and says nothing.
-      else if(!exploring&&Time.delta(lastActivity)>30000)stop('silence');
+      else if(!exploring&&!finding&&Time.delta(lastActivity)>SILENCE_MS)stop('silence'); // nor while it looks for a thing (find.js)
     },1000);
     return true;
   }
@@ -514,8 +540,15 @@ export function createVoiceDevice(robot,hooks){
   // «Cos'è questo?»: a piece of the robot's picture goes among the microphone audio when the connection has room for
   // it (true), waits when it has not (false), and a closed conversation ends the picture (error). pictureFailed tells
   // the server that no picture will come, so Robottino says it could not see.
-  const PICTURE_BACKLOG=4096;
-  const picture=piece=>{if(closed||!connected||!socket)throw Error('closed');if((socket.bufferedAmount??0)>PICTURE_BACKLOG)return false;socket.write(piece);return true;};
+  const PICTURE_BACKLOG=4096,PICTURE_YIELD_MS=300;
+  // A JPEG piece («RJPG», live-wire.js jpegPictureChunks) goes with up to PICTURE_JPEG_BACKLOG waiting (the microphone keeps
+  // its place); a piece of rows («RIMG») only under PICTURE_BACKLOG, the microphone giving way to it.
+  const PICTURE_JPEG_BACKLOG=8192;
+  const picture=piece=>{
+    if(closed||!connected||!socket)throw Error('closed');
+    const raw=piece[1]!==0x4a;pictureRaw=raw;if(raw)pictureAt=Time.ticks;
+    if((socket.bufferedAmount??0)>(raw?PICTURE_BACKLOG:PICTURE_JPEG_BACKLOG))return false;socket.write(piece);return true;
+  };
   const pictureFailed=()=>send(JSON.stringify({type:'see.failed'}));
   // «Cos'è questo?» for the head lights (mod.js): 'start' when the picture is asked for, 'sent' when it has gone to
   // the server, 'end' when it could not be taken.
@@ -525,11 +558,17 @@ export function createVoiceDevice(robot,hooks){
   // «Esplora» (explore.js): the server is told when it starts and ends, so that the pictures meanwhile are described as
   // discoveries; `say` asks the agent for a sentence of its own (the start from the iPhone, the end of the round).
   // still: no rover, the owner carries the robot (the opening words say so).
+  // «Cerca la tazza» (find.js, 28 Nov 2026): look asks where the thing is in the views sent since the last question
+  // (the answer comes back as hooks.findAnswer); on:false says the search is over, found or not. Meanwhile no 30 s
+  // silence limit, as while exploring.
+  // shown: the photo of the thing is really on the screen (the agent then says «guarda lo schermo»; not otherwise).
+  const find=message=>{if(closed||!connected)return false;finding=message?.on!==false;lastActivity=Time.ticks;const id=value=>Number.isInteger(value)&&value>0;
+    send(JSON.stringify(message?.on===false?{type:'find',on:false,found:message.found===true,shown:message.found===true&&message.shown===true}:id(message?.view)?{type:'find',view:message.view}:{type:'find',look:true,...(id(message?.views)?{views:message.views}:{}),...(Array.isArray(message?.ids)&&message.ids.length&&message.ids.length<=6&&message.ids.every(id)?{ids:message.ids}:{}),...(id(message?.id)?{id:message.id}:{})}));return true;};
   const explore=(on,say=false,still=false,reason)=>{if(closed||!connected)return false;exploring=!!on;lastActivity=Time.ticks;send(JSON.stringify({type:'explore',on:!!on,say:!!say,still:!!still,...(reason?{reason}:{} )}));return true;};
   const person=name=>{
     if(closed||!connected||!exploring)return false;
     send(JSON.stringify({type:'explore',on:true,identityOnly:true,name:typeof name==='string'?name:null}));
     return true;
   };
-  return {start,selfTest,notice,explore,person,stop:()=>stop('user'),interrupt,busy,picture,pictureFailed,look,get active(){return !closed;},get speaking(){return !closed&&!!speaker;},get phase(){return phase();}};
+  return {start,selfTest,notice,explore,find,person,stop:()=>stop('user'),interrupt,busy,picture,pictureFailed,look,get active(){return !closed;},get speaking(){return !closed&&!!speaker;},get phase(){return phase();}};
 }

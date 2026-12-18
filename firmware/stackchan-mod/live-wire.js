@@ -143,6 +143,9 @@ export const volumeAmp=level=>VOLUME.top-(VOLUME.max-level)*VOLUME.step;
 export const validVolume=level=>Number.isInteger(level)&&level>=VOLUME.min&&level<=VOLUME.max;
 export const ROVER_REMOTE_MOVES=['forward','back','left','right','turnLeft','turnRight','stop','gripOpen','gripHalf','gripClose']; // the last three: the gripper (rover-wire.js GRIP)
 export const ROVER_REMOTE_MS={min:200,max:1500};
+// The joystick's speed (src/robot-wire.ts ROVER_SPEED, 27 Nov 2026): optional whole %; the robot keeps it within
+// rover-wire.js ROVER_LIMITS.maxSpeed.
+export const ROVER_REMOTE_SPEED={min:5,max:100};
 // Hand gestures the iPhone saw in the robot's video (src/robot-wire.ts HAND_GESTURES, 15 Nov 2026).
 export const HAND_GESTURES=['thumbsUp','thumbsDown','palm','wave','victory'];
 // What Robottino says to the two thumbs (owner, 15 Nov 2026, after trying them: «deve anche ridere o fare un verso di
@@ -150,6 +153,9 @@ export const HAND_GESTURES=['thumbsUp','thumbsDown','palm','wave','victory'];
 // ROBOTTINO_SESSION=gesto-triste-2 npm run robot:talk -- --app --elevenlabs "Qualcuno ti ha appena fatto il pollice verso e
 // ci sei rimasto male. Rispondi solo con questo verso triste e deluso, senza altre parole: Ooooh... uffa.").
 export const HAND_SOUNDS={thumbsUp:'sami-risata.bin',thumbsDown:'oh-uffa.bin'};
+// «Imitazione» as Looi (28 Nov 2026): the expression the iPhone saw, optional in the mirror command (mimic-look.js);
+// the same names in the relay (src/robot-wire.ts) and in the app (RobotMimicExpression).
+export const MIMIC_EXPRESSIONS=['neutral','happy','laugh','eyes_closed','wink_left','wink_right','yawn','skeptical'];
 // What else the iPhone saw (src/robot-wire.ts SIGHT_KINDS, 15 Nov 2026): the owner's name and a thing's name are the
 // only words that come with it, letters, spaces and apostrophes, 24 at most.
 export const SIGHT_KINDS=['person','stranger','smile','serious','object'];
@@ -201,7 +207,8 @@ export class DeviceCommands {
         // The rover under the robot (rover-wire.js), from the iPhone's keys: the robot's own directions, a short move.
         case 'rover':
           if(!ROVER_REMOTE_MOVES.includes(value.move)||!Number.isInteger(value.ms)||value.ms<ROVER_REMOTE_MS.min||value.ms>ROVER_REMOTE_MS.max)throw Error('invalid_rover');
-          this.io.rover(value.move,value.ms);break;
+          if(value.speed!==undefined&&!(Number.isInteger(value.speed)&&value.speed>=ROVER_REMOTE_SPEED.min&&value.speed<=ROVER_REMOTE_SPEED.max))throw Error('invalid_rover');
+          this.io.rover(value.move,value.ms,value.speed);break;
         // The owner, a stranger, a smile, a serious face or a thing seen by the iPhone: the robot answers (mod.js).
         case 'sight':
           if(!validSight(value.kind,value.text))throw Error('invalid_sight');
@@ -227,10 +234,18 @@ export class DeviceCommands {
         case 'gazeCall':
           if(typeof value.on!=='boolean')throw Error('invalid_gaze');
           this.io.gazeCall(value.on);break;
+        // «La Forza» of the Robot tab (29 Nov 2026): on or off.
+        case 'force':
+          if(typeof value.on!=='boolean')throw Error('invalid_force');
+          this.io.force(value.on);break;
         // «Esplora» of the Studio (explore.js, 23 Nov 2026): on or off.
         case 'explore':
           if(typeof value.on!=='boolean')throw Error('invalid_explore');
           this.io.explore(value.on);break;
+        // «Inizia chiamata» of the Robot tab (29 Nov 2026): the robot's conversation on or off.
+        case 'talk':
+          if(typeof value.on!=='boolean')throw Error('invalid_talk');
+          this.io.talk(value.on);break;
         case 'motion':
         case 'mirror':
           // Head control from the iPhone: 90° sideways and 85° up, never down (src/robot-wire.ts); the mirror ±10°.
@@ -238,6 +253,7 @@ export class DeviceCommands {
           if(value.action==='motion'?Math.abs(value.yaw)>90||value.pitch>0||value.pitch< -85:Math.abs(value.yaw)>10||Math.abs(value.pitch)>10)throw Error('invalid_pose');
           if(value.action==='mirror'){
             if(![value.leftEye,value.rightEye,value.mouth].every(n=>Number.isFinite(n)&&n>=0&&n<=1))throw Error('invalid_face');
+            if(value.expression!==undefined&&!MIMIC_EXPRESSIONS.includes(value.expression))throw Error('invalid_face');
             this.io.face(value);if(value.followHead)await this.io.motion(value);
           }else await this.io.motion(value);
           break;
@@ -305,6 +321,29 @@ export function* pictureChunks(buffer,width,height){
     const from=index*PICTURE_ROWS*row,to=Math.min(source.byteLength,from+PICTURE_ROWS*row),piece=new Uint8Array(10+to-from);
     piece[0]=0x52;piece[1]=0x49;piece[2]=0x4d;piece[3]=0x47;piece[4]=index;piece[5]=count;piece[6]=width&255;piece[7]=width>>8;piece[8]=height&255;piece[9]=height>>8;
     piece.set(source.subarray(from,to),10);yield piece;
+  }
+}
+
+// The same picture as a JPEG (29 Nov 2026, owner: «La ricerca continua a non funzionare. Non mi risponde neanche più»:
+// on a weak Wi-Fi each 38 KB view of a search took the microphone's room and 40 % of the owner's voice was dropped).
+// The host's compressor (robottino-face-finder videoJpeg, the Live video's) makes a few KB of the frame in a few ms;
+// `out` is its buffer: PICTURE_HEAD empty bytes, then the JPEG. «RJPG», index, count, width, height as above, then the
+// JPEG's bytes in order (src/robot-vision.ts PICTURE_JPEG_MAGIC): one piece in place when it fits (no copy), else
+// pieces of PICTURE_JPEG_PIECE bytes.
+export const PICTURE_HEAD=10,PICTURE_JPEG_QUALITY=80,PICTURE_JPEG_PIECE=4086,PICTURE_JPEG_MAX=65536;
+// Checked at once (a bad JPEG throws here, so the rows can go instead); the pieces come one by one.
+export function jpegPictureChunks(out,width,height){
+  if(!(out instanceof ArrayBuffer)||!Number.isInteger(width)||!Number.isInteger(height)||width<16||width>320||height<16||height>240)throw Error('invalid_picture');
+  const all=new Uint8Array(out),size=all.byteLength-PICTURE_HEAD,count=Math.ceil(size/PICTURE_JPEG_PIECE);
+  if(size<100||size>PICTURE_JPEG_MAX||all[PICTURE_HEAD]!==0xff||all[PICTURE_HEAD+1]!==0xd8||count>32)throw Error('invalid_picture');
+  return jpegPieces(all,count,width,height);
+}
+function* jpegPieces(all,count,width,height){
+  const head=(piece,index)=>{piece[0]=0x52;piece[1]=0x4a;piece[2]=0x50;piece[3]=0x47;piece[4]=index;piece[5]=count;piece[6]=width&255;piece[7]=width>>8;piece[8]=height&255;piece[9]=height>>8;};
+  if(count===1){head(all,0);yield all;return;}
+  for(let index=0;index<count;index++){
+    const from=PICTURE_HEAD+index*PICTURE_JPEG_PIECE,to=Math.min(all.byteLength,from+PICTURE_JPEG_PIECE),piece=new Uint8Array(PICTURE_HEAD+to-from);
+    head(piece,index);piece.set(all.subarray(from,to),PICTURE_HEAD);yield piece;
   }
 }
 

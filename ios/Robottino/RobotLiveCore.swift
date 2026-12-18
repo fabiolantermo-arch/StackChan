@@ -23,9 +23,11 @@ struct RobotLiveStatus: Decodable {
     var motionEnabled: Bool
     var roverFollow: Bool? = nil   // «Inseguimento con rover» on (15 Nov 2026)
     var gazeCall: Bool? = nil      // «Chiamata con lo sguardo» on (21 Nov 2026)
+    var force: Bool? = nil         // «La Forza» on (29 Nov 2026)
     var forceFollow: Bool? = nil   // the Force follows the hand (23 Nov 2026): send where the hand is (RobotForceHand)
     var exploring: Bool? = nil     // «Esplora» going, or its conversation opening (23 Nov 2026, RobotExploreKey)
     var rover: Bool? = nil         // the rover answers
+    var stickc: RobotStickC? = nil // the StickC on the rover: its battery (29 Nov 2026)
 
     /// The state a switch of the Robot tab reads back (RobotRemoteSwitch statusKey); nil for a key it does not know.
     func switchState(_ key: String) -> Bool? {
@@ -33,6 +35,7 @@ struct RobotLiveStatus: Decodable {
         case "motionEnabled": return motionEnabled
         case "roverFollow": return roverFollow
         case "gazeCall": return gazeCall
+        case "force": return force
         default: return nil
         }
     }
@@ -165,7 +168,13 @@ enum RobotRoverKeys {
     enum Move: String, CaseIterable { case forward, back, left, right, turnLeft, turnRight, stop, gripOpen, gripHalf, gripClose }
     /// Done at once by the robot, nothing to repeat while a key is held.
     static func once(_ move: Move) -> Bool { move == .stop || move == .gripOpen || move == .gripHalf || move == .gripClose }
-    static func command(_ move: Move) -> [String: Any] { ["move": move.rawValue, "ms": once(move) ? stopMs : moveMs] }
+    /// `speed`: the joystick's (owner, 27 Nov 2026), a whole % sent with each repeat; the side keys send none and the
+    /// robot uses its usual speed. The relay and the MOD accept 5…100 and the robot keeps it within its own limit.
+    static func command(_ move: Move, speed: Int? = nil) -> [String: Any] {
+        var values: [String: Any] = ["move": move.rawValue, "ms": once(move) ? stopMs : moveMs]
+        if let speed, !once(move) { values["speed"] = speed }
+        return values
+    }
     /// «Avanti» refused at the very start of a press is tried again a few times (review, 23 Nov 2026): the robot wants
     /// the head, where the distance sensor is, still and a fresh reading taken since; the first key stops the head's
     /// own moves, and about a second later the reading is there. Any other refusal, or one after a move went, blocks
@@ -237,6 +246,19 @@ enum RobotHandGesture {
         return Reading(index: out(hand.indexTip, hand.indexPIP), middle: out(hand.middleTip, hand.middlePIP), ring: out(hand.ringTip, hand.ringPIP), little: out(hand.littleTip, hand.littlePIP),
                        thumbOut: far(hand.thumbTip, hand.indexMCP) >= palm * thumbOut, thumbWay: abs(dy) >= abs(dx) * thumbLean ? (dy > 0 ? 1 : -1) : 0)
     }
+    /// How big the hand is in the picture: the palm's length (wrist to the middle finger's root) in widths of the picture.
+    /// It grows as the hand comes nearer (the Force, RobotGestureWatch; Looi measures the knuckles' width the same way).
+    static func size(_ hand: Hand, aspect: Double = 4.0 / 3.0) -> Double? {
+        let dx = (hand.wrist.x - hand.middleMCP.x) * aspect, dy = hand.wrist.y - hand.middleMCP.y
+        let length = (dx * dx + dy * dy).squareRoot() / aspect
+        return length.isFinite && length > 0 ? length : nil
+    }
+    /// An open hand for the Force: at least two long fingers stretched (Looi's RAISED_FINGERS); false is a fist; nil
+    /// when the hand is too small to tell.
+    static func open(_ hand: Hand, aspect: Double = 4.0 / 3.0) -> Bool? {
+        guard let r = reading(hand, aspect: aspect) else { return nil }
+        return [r.index, r.middle, r.ring, r.little].filter { $0 }.count >= 2
+    }
     static func shape(_ hand: Hand, aspect: Double = 4.0 / 3.0) -> Shape? {
         guard let r = reading(hand, aspect: aspect) else { return nil }
         if r.index, r.middle, r.ring, r.little { return .palm }
@@ -275,7 +297,18 @@ enum RobotHandGesture {
 /// blurred and not found does not end the open hand's run; and after a «stop» the wait is short, so a wave that began
 /// as a still hand is still seen.
 struct RobotGestureWatch {
-    static let need = 3, window = 1.0, still = 0.9, stillRange = 0.06, swing = 0.06, waveWindow = 3.0, rest = 3.0, palmRest = 1.5
+    /// The open hand is the Force (owner, 28 Nov 2026: «sia che si stia avvicinando che non, che sia ferma»; «la cartella
+    /// Looi»: its hand-gestures.ts). Two ways, as Looi's:
+    /// - pushed: an open hand that grows at least `pushGrowth` times within `pushWindow` s, to at least `pushNear` of the
+    ///   picture, its middle moving at most `pushDrift` hand sizes (a hand coming in from a side grows too, but moves);
+    /// - held: an open hand at least `holdNear` of the picture, still for `holdTime` s: its size within `holdChange`,
+    ///   its middle within `holdMove` hand sizes.
+    /// Sizes are the palm's length (RobotHandGesture.size) in widths of the robot's picture (the K210's lens sees about
+    /// 68° across: a palm of 9.5 cm is 0.23 of the picture at 30 cm, 0.14 at 50 cm, 0.10 at 70 cm). Without a size (an
+    /// older detector), the open hand held 0.9 s within 0.12 of the picture, as before.
+    static let need = 3, window = 1.0, still = 0.9, stillRange = 0.12, swing = 0.06, waveWindow = 3.0, rest = 3.0, palmRest = 1.5
+    static let pushWindow = 0.8, pushGrowth = 1.3, pushNear = 0.10, pushDrift = 1.5, holdNear = 0.15, holdTime = 0.7, holdChange = 1.2, holdMove = 0.6
+    private var palms: [(at: Double, x: Double, size: Double)] = []
     /// Third try (23 Nov 2026, owner: «non riconosce il saluto»; thumbs and two fingers were taken that minute): while the
     /// head follows a face the robot takes its pictures only with the head still, so few reach the app and a quick wave
     /// shows one turn, not two, and gaps longer than `window`. A wave is now one turn back, and the hand's path is
@@ -292,8 +325,13 @@ struct RobotGestureWatch {
     private var track: [(at: Double, x: Double, palm: Bool, thumb: Bool)] = []
     private var quietUntil = -Double.infinity
     /// `shape`: what this picture shows (nil: no gesture); `x`: where the hand is across the picture, 0…1 (nil: no hand found).
-    mutating func feed(_ shape: RobotHandGesture.Shape?, x: Double?, at now: Double) -> RobotHandGesture.Kind? {
-        guard now >= quietUntil else { samples.removeAll(); track.removeAll(); return nil }
+    mutating func feed(_ shape: RobotHandGesture.Shape?, x: Double?, size: Double? = nil, at now: Double) -> RobotHandGesture.Kind? {
+        guard now >= quietUntil else { samples.removeAll(); track.removeAll(); palms.removeAll(); return nil }
+        // The open hand's size, for the Force (pushed or held near).
+        if shape == .palm, let x, x.isFinite, let size, size.isFinite, size > 0 {
+            if let last = palms.last, now - last.at > Self.window { palms.removeAll() }
+            palms.append((now, x, size)); palms.removeAll { now - $0.at > Self.waveWindow }
+        } else if shape != nil { palms.removeAll() }
         if let last = track.last, now - last.at > Self.trackGap { track.removeAll() }
         let place = x.flatMap { $0.isFinite ? $0 : nil }
         if let place { track.append((now, place, shape == .palm, shape == .thumbsUp || shape == .thumbsDown)) }
@@ -313,13 +351,24 @@ struct RobotGestureWatch {
         case .thumbsDown: return said(.thumbsDown, at: now)
         case .victory: return said(.victory, at: now)
         case .palm:
+            if let current = palms.last, current.at == now {
+                // Pushed: the smallest open hand of the last `pushWindow` s, near the same place, and this one much bigger.
+                let start = palms.filter { $0.at < now && now - $0.at <= Self.pushWindow && abs($0.x - current.x) <= Self.pushDrift * current.size }.min { $0.size < $1.size }
+                if current.size >= Self.pushNear, let start, current.size >= start.size * Self.pushGrowth { return said(.palm, at: now) }
+                // Held near and still.
+                let recent = palms.filter { now - $0.at <= Self.holdTime }
+                if let oldest = recent.first, now - oldest.at >= Self.holdTime - 0.1, recent.count >= Self.need, recent.allSatisfy({ $0.size >= Self.holdNear }),
+                   let small = recent.map(\.size).min(), let big = recent.map(\.size).max(), big <= small * Self.holdChange,
+                   recent.allSatisfy({ abs($0.x - current.x) <= Self.holdMove * current.size }) { return said(.palm, at: now) }
+                return nil
+            }
             let recent = samples.filter { now - $0.at <= Self.still }.map(\.x)
             guard now - first.at >= Self.still, recent.count >= Self.need, (recent.max() ?? 0) - (recent.min() ?? 0) <= Self.stillRange else { return nil }
             return said(.palm, at: now)
         }
     }
     private mutating func said(_ kind: RobotHandGesture.Kind, at now: Double) -> RobotHandGesture.Kind {
-        samples.removeAll(); track.removeAll(); quietUntil = now + (kind == .palm ? Self.palmRest : Self.rest)
+        samples.removeAll(); track.removeAll(); palms.removeAll(); quietUntil = now + (kind == .palm ? Self.palmRest : Self.rest)
         return kind
     }
     /// How many times the hand turned back, counting only swings of at least `swing`.
@@ -335,7 +384,7 @@ struct RobotGestureWatch {
     }
     static func label(_ kind: RobotHandGesture.Kind) -> String {
         switch kind {
-        case .thumbsUp: "pollice su"; case .thumbsDown: "pollice giù"; case .palm: "mano aperta: fermo"
+        case .thumbsUp: "pollice su"; case .thumbsDown: "pollice giù"; case .palm: "mano aperta: forza"
         case .wave: "saluto"; case .victory: "due dita: ballo"
         }
     }
@@ -464,6 +513,14 @@ enum RobotForceHand {
 /// esplora»; then «permetti la prova dell'esplorazione anche senza il rover. Muovo io il robot, inquadro degli oggetti»).
 /// One key: it starts or stops, as the robot says it is going (status exploring). The robot opens a conversation if
 /// none is going, and says what it sees; without the rover it stands still and is carried by hand.
+/// «Inizia chiamata» beside «Esplora» in the Robot tab (owner, 29 Nov 2026): one key that opens or closes the robot's
+/// own conversation with Robottino, as the robot says it is going (status conversation); as a long touch on its screen.
+enum RobotTalkKey {
+    static func title(talking: Bool) -> String { talking ? "Chiudi chiamata" : "Inizia chiamata" }
+    static func command(talking: Bool) -> [String: Any] { ["on": !talking] }
+    /// What the keys show (29 Nov 2026, 21:02): the service's own status when read, else the shared link's (when ready).
+    static func state(link: RobotLiveStatus?, cloud: RobotLiveStatus?) -> RobotLiveStatus? { cloud ?? link }
+}
 enum RobotExploreKey {
     static func allowsGestures(enabled: Bool, exploring: Bool) -> Bool { enabled && !exploring }
     static func title(exploring: Bool) -> String { exploring ? "Ferma esplorazione" : "Esplora" }
@@ -531,6 +588,23 @@ enum RobotRemoteSwitchNote {
 /// Temperature, humidity and pressure from the robot's ENV III (owner, 15 Nov 2026: «quando robot collegato segna
 /// temperatura e umidità di fianco al titolo Robottino in scheda robot»), in the robot's status (src/robot-wire.ts
 /// climate). The title shows them only while the robot is connected and has read them.
+/// The StickC on the rover tells its battery (owner, 29 Nov 2026: «C'è modo di leggere la percentuale batteria dello
+/// stick C e mostrarla nell'app?»): volts, percent, charging, power coming in from outside (the relay passes only
+/// plausible numbers, robot-wire.ts stickc). One small line under «Robot collegato.» in the Robot tab.
+struct RobotStickC: Decodable, Equatable {
+    var v: Double
+    var pct: Int
+    var charging: Bool
+    var powered: Bool
+    /// On its battery the rover is switched off (measured 29 Nov 2026: the rover feeds and charges the StickC only when
+    /// switched on), so the line says so.
+    static func text(_ stickc: RobotStickC?) -> String? {
+        guard let s = stickc, s.v.isFinite, (0...100).contains(s.pct) else { return nil }
+        let volts = String(format: "%.2f", s.v).replacingOccurrences(of: ".", with: ",")
+        let state = s.charging ? "in carica" : s.powered ? "alimentato dal rover" : s.pct <= 15 ? "a batteria, quasi scarico: accendi il rover" : "a batteria (rover spento?)"
+        return "StickC del rover: \(s.pct) % (\(volts) V), \(state)"
+    }
+}
 struct RobotClimate: Decodable, Equatable {
     var t: Double
     var h: Double
@@ -544,10 +618,19 @@ struct RobotClimate: Decodable, Equatable {
 /// The round stick for the rover (owner, 15 Nov 2026: «un cerchietto che premendolo si muove nelle varie direzioni»).
 /// The finger's offset from the centre (screen points, y grows downwards) picks one of the robot's moves: near the
 /// centre (`deadZone` of the travel) nothing moves, otherwise the stronger axis wins: up forward, down back, left and
-/// right turn on the spot, the safe moves on a desk. Sideways moves stay as two keys. The robot only knows these
-/// fixed moves at one speed (MOD ROVER_SPEED): the stick picks a direction, not a speed.
+/// right turn on the spot, the safe moves on a desk. Sideways moves stay as two keys.
+/// Speed (owner, 27 Nov 2026: «è troppo piccolo e appena tocco parte troppo veloce… più grande e meno sensibile. Deve
+/// comunque andare alla massima velocità una volta che il pallino è sul bordo»): just past the dead zone `minSpeed`,
+/// growing with the square of the distance (gentle at first), `maxSpeed` at the rim (`minSpeed` 25 since the same evening: at 15 the wheels hummed without moving the robot), the robot's own limit (MOD
+/// rover-wire.js ROVER_LIMITS.maxSpeed); in steps of 5, so that a trembling finger does not change it at every move.
 enum RobotRoverStick {
-    static let deadZone = 0.35
+    static let deadZone = 0.3, minSpeed = 25, maxSpeed = 50
+    static func speed(dx: Double, dy: Double, travel: Double) -> Int? {
+        guard move(dx: dx, dy: dy, travel: travel) != nil else { return nil }
+        let reach = min(1, (dx * dx + dy * dy).squareRoot() / travel), t = (reach - deadZone) / (1 - deadZone)
+        let value = Double(minSpeed) + Double(maxSpeed - minSpeed) * t * t
+        return min(maxSpeed, max(minSpeed, Int((value / 5).rounded()) * 5))
+    }
     static func move(dx: Double, dy: Double, travel: Double) -> RobotRoverKeys.Move? {
         guard travel > 0, dx.isFinite, dy.isFinite, (dx * dx + dy * dy).squareRoot() >= deadZone * travel else { return nil }
         if abs(dy) >= abs(dx) { return dy < 0 ? .forward : .back }
@@ -809,7 +892,179 @@ enum RobotCallAudio {
 
 struct RobotFacePose {
     var yaw: Double; var pitch: Double; var leftEye: Double; var rightEye: Double; var mouth: Double
+    /// The expression to copy (RobotFaceMimic), in mirror terms; sent with the mirror command.
+    var expression: RobotMimicExpression = .neutral
     func valid() -> Bool { [yaw,pitch,leftEye,rightEye,mouth].allSatisfy(\.isFinite) && abs(yaw) <= 10 && abs(pitch) <= 10 && [leftEye,rightEye,mouth].allSatisfy { (0...1).contains($0) } }
+}
+
+/// «Imitazione» as Looi (owner, 28 Nov 2026: «replichiamo il più possibile il funzionamento perfetto di Loi»): Looi's
+/// face-mimic.ts and the measures of its DeviceCamera.m (read only), ported with their numbers. The expressions, with
+/// the same names in the relay (MIMIC_EXPRESSIONS) and in the MOD. Sides as in a mirror: `winkLeft` is the eye closed
+/// on the left of a mirrored picture, so on the left of the robot's screen.
+enum RobotMimicExpression: String, CaseIterable {
+    case neutral, happy, laugh, eyesClosed = "eyes_closed", winkLeft = "wink_left", winkRight = "wink_right", yawn, skeptical
+    var title: String {
+        switch self {
+        case .neutral: return "viso tranquillo"; case .happy: return "sorriso"; case .laugh: return "risata"; case .eyesClosed: return "occhi chiusi"
+        case .winkLeft, .winkRight: return "occhiolino"; case .yawn: return "sbadiglio"; case .skeptical: return "sopracciglio alzato"
+        }
+    }
+}
+
+/// Nine measures of one face (Looi's LCFaceExpression). Mouth opening, corners and brows: differences in eye distances;
+/// eyes: height over width; teeth: the part of the open mouth that is light and colourless (0…1). Sides: of the picture.
+struct RobotFaceMeasure {
+    var mouthOpen = 0.0, mouthWidth = 0.0, smile = 0.0
+    var eyeOpenLeft = 0.0, eyeOpenRight = 0.0
+    var browLeft = 0.0, browRight = 0.0, browGap = 0.0
+    var teeth = 0.0, confidence = 1.0
+    /// The same face seen in the mirror: left and right change places.
+    var mirrored: RobotFaceMeasure {
+        var m = self; (m.eyeOpenLeft, m.eyeOpenRight) = (eyeOpenRight, eyeOpenLeft); (m.browLeft, m.browRight) = (browRight, browLeft); return m
+    }
+    /// From the points of Vision in pixels of the picture (origin at the bottom left, y up), as Looi: everything is
+    /// measured on the points turned straight along the line between the eyes, so a tilted head changes nothing. nil
+    /// when a region is missing or the eyes are too close (a face too small). `teeth`: asked only for an open mouth.
+    static func of(eyeA: [CGPoint], eyeB: [CGPoint], browA: [CGPoint], browB: [CGPoint], innerLips: [CGPoint], outerLips: [CGPoint],
+                   confidence: Double, teeth: () -> Double) -> RobotFaceMeasure? {
+        guard [eyeA, eyeB, browA, browB, innerLips, outerLips].allSatisfy({ $0.count >= 3 }) else { return nil }
+        func centre(_ points: [CGPoint]) -> CGPoint { CGPoint(x: points.map(\.x).reduce(0, +) / CGFloat(points.count), y: points.map(\.y).reduce(0, +) / CGFloat(points.count)) }
+        let rawA = centre(eyeA), rawB = centre(eyeB)
+        let (rawLeft, rawRight) = rawA.x <= rawB.x ? (rawA, rawB) : (rawB, rawA)
+        let roll = atan2(Double(rawRight.y - rawLeft.y), Double(rawRight.x - rawLeft.x)), c = cos(roll), s = sin(roll)
+        struct Box { var minX = Double.infinity, maxX = -Double.infinity, minY = Double.infinity, maxY = -Double.infinity, cx = 0.0, cy = 0.0, minXPoint = (0.0, 0.0), maxXPoint = (0.0, 0.0) }
+        func box(_ points: [CGPoint]) -> Box {
+            var b = Box()
+            for point in points {
+                let x = Double(point.x) * c + Double(point.y) * s, y = -Double(point.x) * s + Double(point.y) * c
+                if x < b.minX { b.minX = x; b.minXPoint = (x, y) }
+                if x > b.maxX { b.maxX = x; b.maxXPoint = (x, y) }
+                b.minY = min(b.minY, y); b.maxY = max(b.maxY, y); b.cx += x; b.cy += y
+            }
+            b.cx /= Double(points.count); b.cy /= Double(points.count); return b
+        }
+        let a = box(eyeA), b = box(eyeB), aIsLeft = a.cx <= b.cx
+        let eyeL = aIsLeft ? a : b, eyeR = aIsLeft ? b : a
+        let browL = aIsLeft ? box(browA) : box(browB), browR = aIsLeft ? box(browB) : box(browA)
+        let inner = box(innerLips), outer = box(outerLips)
+        let iod = hypot(eyeR.cx - eyeL.cx, eyeR.cy - eyeL.cy)
+        guard iod >= 4 else { return nil }
+        var m = RobotFaceMeasure()
+        m.mouthOpen = (inner.maxY - inner.minY) / iod
+        m.mouthWidth = (outer.maxX - outer.minX) / iod
+        // From the upper lip (top of the inner lips), which stays still when the jaw opens.
+        m.smile = ((outer.minXPoint.1 + outer.maxXPoint.1) / 2 - inner.maxY) / iod
+        m.eyeOpenLeft = (eyeL.maxY - eyeL.minY) / max(1, eyeL.maxX - eyeL.minX)
+        m.eyeOpenRight = (eyeR.maxY - eyeR.minY) / max(1, eyeR.maxX - eyeR.minX)
+        m.browLeft = (browL.cy - eyeL.cy) / iod
+        m.browRight = (browR.cy - eyeR.cy) / iod
+        m.browGap = hypot(browR.minXPoint.0 - browL.maxXPoint.0, browR.minXPoint.1 - browL.maxXPoint.1) / iod
+        m.teeth = inner.maxY - inner.minY >= 3 ? teeth() : 0
+        m.confidence = confidence
+        return m
+    }
+    /// How much of the open mouth shows the teeth (Looi's LCMeasureTeeth): points inside the inner lips as light as the
+    /// skin of the face and nearly colourless. Laughing shows the teeth; a mouth open in surprise or a yawn shows the dark
+    /// (and the tongue, which is pink). `pixel(x, y)` gives r, g, b of the picture's point (x from the left, y from the
+    /// top); lips in pixels with y up; `face` the face's box in pixels, y up. 0 with too few points inside: Looi counts
+    /// 30, here 12, because the robot's pictures are 160×120 and an open mouth there is a few pixels.
+    static func teeth(innerLips lips: [CGPoint], face: CGRect, height: Int, pixel: (Int, Int) -> (Double, Double, Double)) -> Double {
+        guard lips.count >= 3 else { return 0 }
+        func tone(_ x: Int, _ y: Int) -> (luma: Double, saturation: Double) {
+            let (r, g, b) = pixel(x, height - 1 - y), high = max(r, g, b), low = min(r, g, b)
+            return (0.299 * r + 0.587 * g + 0.114 * b, high > 0 ? (high - low) / high : 0)
+        }
+        var skin: [Double] = []
+        for j in 0..<12 { for i in 0..<12 {
+            let fx = face.minX + face.width * (0.2 + 0.6 * (Double(i) + 0.5) / 12), fy = face.minY + face.height * (0.15 + 0.55 * (Double(j) + 0.5) / 12)
+            skin.append(tone(Int(fx), Int(fy)).luma)
+        } }
+        let skinLuma = skin.sorted()[skin.count / 2]
+        let xs = lips.map { Double($0.x) }, ys = lips.map { Double($0.y) }
+        var inside = 0, white = 0
+        for y in Int(floor(ys.min()!))...Int(ceil(ys.max()!)) { for x in Int(floor(xs.min()!))...Int(ceil(xs.max()!)) {
+            let px = Double(x) + 0.5, py = Double(y) + 0.5
+            var isIn = false, j = lips.count - 1
+            for i in 0..<lips.count {
+                let (xi, yi, xj, yj) = (Double(lips[i].x), Double(lips[i].y), Double(lips[j].x), Double(lips[j].y))
+                if (yi > py) != (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi { isIn.toggle() }
+                j = i
+            }
+            guard isIn else { continue }
+            inside += 1
+            let t = tone(x, y); if t.luma >= 0.7 * skinLuma && t.saturation < 0.35 { white += 1 }
+        } }
+        return inside < 12 ? 0 : Double(white) / Double(inside)
+    }
+}
+
+/// Looi's FaceMimic: the first samples (a calm face) are the reference, every measure is compared with it, and an
+/// expression counts only once it has lasted a moment, so the robot does not jump from face to face at every blink.
+/// The reference then follows slowly while the face is calm (light changing, the face turning a little). Times in seconds.
+struct RobotFaceMimic {
+    static let calibrationSamples = 8, holdTime = 0.25, neutralHoldTime = 0.45, faceLostTime = 2.0
+    static let baselineFollow = 0.03, baselineDrop = 0.15, baselineDrift = 0.02, minConfidence = 0.3
+    /// Against the calm face (Looi's numbers, measured on a real face): eyes and mouth width as a ratio, the rest as a difference.
+    static let eyeClosed = 0.72, eyeOpen = 0.8, mouthOpen = 0.15, mouthWideOpen = 0.3, smile = 0.05, mouthWider = 1.15, oneBrow = 0.07, teeth = 0.2
+    static let keys: [WritableKeyPath<RobotFaceMeasure, Double>] = [\.mouthOpen, \.mouthWidth, \.smile, \.eyeOpenLeft, \.eyeOpenRight, \.browLeft, \.browRight, \.browGap]
+    static let dropping: [WritableKeyPath<RobotFaceMeasure, Double>] = [\.mouthOpen, \.mouthWidth, \.smile]
+    static let drifting: [WritableKeyPath<RobotFaceMeasure, Double>] = [\.eyeOpenLeft, \.eyeOpenRight, \.browLeft, \.browRight, \.browGap]
+
+    static func classify(_ m: RobotFaceMeasure, base: RobotFaceMeasure) -> RobotMimicExpression {
+        let eyeLeft = m.eyeOpenLeft / max(0.02, base.eyeOpenLeft), eyeRight = m.eyeOpenRight / max(0.02, base.eyeOpenRight)
+        let open = m.mouthOpen - base.mouthOpen, smiling = m.smile - base.smile, wider = m.mouthWidth / max(0.05, base.mouthWidth)
+        // The smile before the eyes: smiling, the eyes narrow and would look closed. Wide open: a laugh when it shows the
+        // teeth or smiles (wider, corners up), otherwise a yawn (owner, 29 Nov 2026: «anche quando rido» no laugh: in the
+        // robot camera's small picture the teeth are hardly seen, and a laugh wide open was taken for a yawn).
+        if open > mouthWideOpen { return m.teeth > teeth || wider > mouthWider || smiling > smile ? .laugh : .yawn }
+        if open <= mouthWideOpen && (wider > mouthWider || (smiling > smile && open < mouthOpen)) { return open > mouthOpen && m.teeth > teeth ? .laugh : .happy }
+        let leftClosed = eyeLeft < eyeClosed, rightClosed = eyeRight < eyeClosed
+        if leftClosed && rightClosed { return .eyesClosed }
+        if leftClosed && eyeRight > eyeOpen { return .winkLeft }
+        if rightClosed && eyeLeft > eyeOpen { return .winkRight }
+        if abs((m.browLeft - base.browLeft) - (m.browRight - base.browRight)) > oneBrow { return .skeptical }
+        return .neutral
+    }
+
+    private var samples: [RobotFaceMeasure] = []
+    private var base: RobotFaceMeasure?
+    private(set) var shown = RobotMimicExpression.neutral
+    private var candidate = RobotMimicExpression.neutral, candidateSince = 0.0
+    private var lastMeasureAt = -Double.infinity, lastFaceAt = -Double.infinity
+    var calibrating: Bool { base == nil }
+
+    /// One measure (nil: no face in the picture) at `time`. The new expression to show when it changes, else nil.
+    mutating func update(_ measure: RobotFaceMeasure?, at time: Double) -> RobotMimicExpression? {
+        guard let measure, measure.confidence >= Self.minConfidence else {
+            candidateSince = time
+            if time - lastFaceAt > Self.faceLostTime { samples = []; base = nil; return show(.neutral, at: time, now: true) }
+            return nil
+        }
+        guard time > lastMeasureAt else { return nil }
+        lastMeasureAt = time; lastFaceAt = time
+        guard var base else {
+            samples.append(measure)
+            guard samples.count >= Self.calibrationSamples else { return nil }
+            var calm = RobotFaceMeasure()
+            for key in Self.keys { let sorted = samples.map { $0[keyPath: key] }.sorted(), middle = sorted.count / 2; calm[keyPath: key] = sorted.count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2 }
+            self.base = calm; samples = []; return nil
+        }
+        // The mouth's corners go down in the reference only while the mouth narrows (a smile ending).
+        let narrower = measure.mouthWidth < base.mouthWidth * 0.97
+        for key in Self.dropping where (key != \RobotFaceMeasure.smile || narrower) && measure[keyPath: key] < base[keyPath: key] {
+            base[keyPath: key] += (measure[keyPath: key] - base[keyPath: key]) * Self.baselineDrop
+        }
+        let seen = Self.classify(measure, base: base)
+        for key in seen == .neutral ? Self.keys : Self.drifting { base[keyPath: key] += (measure[keyPath: key] - base[keyPath: key]) * (seen == .neutral ? Self.baselineFollow : Self.baselineDrift) }
+        self.base = base
+        return show(seen, at: time, now: false)
+    }
+    private mutating func show(_ seen: RobotMimicExpression, at time: Double, now: Bool) -> RobotMimicExpression? {
+        if seen != candidate { candidate = seen; candidateSince = time }
+        let hold = seen == .neutral ? Self.neutralHoldTime : Self.holdTime
+        if seen == shown || (!now && time - candidateSince < hold) { return nil }
+        shown = seen; return seen
+    }
 }
 
 /// Face styles shared by the app, the relay and the robot MOD (same ids everywhere).
@@ -875,6 +1130,29 @@ enum RobotLiveClose {
     }
 }
 
+/// A link that died without a word (owner, 29 Nov 2026, 20:55, on 4G: «Non sono allineate gli stati del tasto … Quando
+/// ho una chiamata in corso io dovrei vedere fine chiamata»: the relay knew of the call, the app still said «Robot
+/// collegato.» with the status from before; the likely cause, not proven: a link gone silent on the mobile network, which
+/// the app never noticed: it sent its pings without looking for an answer). The relay answers every ping (one each 5 s): with nothing at all from it
+/// for `silentAfter` seconds the link is taken as lost, closed, and the shared link connects again with a fresh status.
+enum RobotLinkWatch {
+    static let silentAfter = 15.0
+    static let lostMessage = "Collegamento perso: mi ricollego…"
+    static func isLost(sinceHeard: Double) -> Bool { sinceHeard.isFinite && sinceHeard > silentAfter }
+    /// The same evening (21:03): the link alive (its pings answered) and still «Robot offline» more than a minute after
+    /// the robot was back, while the service's own status (`/api/robot/status`) said connected. So the shared link asks
+    /// that status every `checkEvery` seconds; if it differs from the link's on the robot being there, in a call or
+    /// exploring `mismatchesToReconnect` times in a row (a change that has just happened differs once), the link is
+    /// opened again and starts with the fresh status. Cause not found: what the relay sends after the robot's hello
+    /// did not reach the app.
+    static let checkEvery = 6.0, mismatchesToReconnect = 2
+    static let staleMessage = "Stato del robot non aggiornato: mi ricollego…"
+    static func differs(link: RobotLiveStatus?, cloud: RobotLiveStatus) -> Bool {
+        guard let link else { return false } // no status yet on the link: nothing to compare
+        return link.connected != cloud.connected || (link.conversation == true) != (cloud.conversation == true) || (link.exploring == true) != (cloud.exploring == true)
+    }
+}
+
 @MainActor final class RobotLiveClient: ObservableObject {
     @Published private(set) var socketConnected = false
     @Published private(set) var status: RobotLiveStatus?
@@ -889,6 +1167,8 @@ enum RobotLiveClose {
     private var heartbeat: Task<Void,Never>?
     private var writer: Task<Void,Never>?
     private var revision = UUID()
+    /// When the relay was last heard from (RobotLinkWatch), system uptime in seconds.
+    private var heardAt = ProcessInfo.processInfo.systemUptime
     private var sequence: UInt32 = 0
     private var receivedSequence: UInt32 = 0
     private var videoAssembler = RobotVideoAssembler()
@@ -929,7 +1209,7 @@ enum RobotLiveClose {
         let yielded = followYielded || sharedYielded
         var request = URLRequest(url: URL(string: "https://robottino-stackchan.example.workers.dev/api/robot/live")!)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let task = session.webSocketTask(with: request), current = UUID(); revision = current
+        let task = session.webSocketTask(with: request), current = UUID(); revision = current; heardAt = ProcessInfo.processInfo.systemUptime
         task.maximumMessageSize = 160000; socket = task; message = "Collegamento in corso…"
         if yielded { Task { [weak self] in try? await Task.sleep(nanoseconds: 700_000_000); if self?.revision == current { task.resume() } } } else { task.resume() }
         receiver = Task { [weak self] in
@@ -948,11 +1228,20 @@ enum RobotLiveClose {
         }
         heartbeat = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds: 5_000_000_000); guard let self, self.revision == current else { return }; try await task.send(.string("{\"type\":\"ping\"}")) }
-                catch { return }
+                do {
+                    try await Task.sleep(nanoseconds: 5_000_000_000); guard let self, self.revision == current else { return }
+                    if RobotLinkWatch.isLost(sinceHeard: ProcessInfo.processInfo.systemUptime - self.heardAt) { self.lost(); return }
+                    try await task.send(.string("{\"type\":\"ping\"}"))
+                } catch {
+                    // A ping that cannot go: the link is lost too (before, the heartbeat stopped and the link stayed «up»).
+                    guard !Task.isCancelled, let self, self.revision == current else { return }
+                    self.lost(); return
+                }
             }
         }
     }
+    /// The relay has gone quiet (RobotLinkWatch): closed as lost, so that whoever opened it connects again.
+    private func lost() { disconnect(); message = RobotLinkWatch.lostMessage }
     func disconnect() {
         if counted { counted = false; Self.pageClients -= 1 }
         revision = UUID(); receiver?.cancel(); heartbeat?.cancel(); writer?.cancel(); receiver = nil; heartbeat = nil; writer = nil
@@ -963,6 +1252,7 @@ enum RobotLiveClose {
         onDisconnect?()
     }
     private func receive(_ event: URLSessionWebSocketTask.Message) throws {
+        heardAt = ProcessInfo.processInfo.systemUptime
         switch event {
         case .data(let data):
             let packet = try RobotMediaPacket.decode(data)

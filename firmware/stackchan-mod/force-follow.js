@@ -19,8 +19,14 @@
 // Left and right: in the robot camera's picture x below 0.5 is the robot's own left (live-device.js selfSide), and the
 // rover's `x` is sideways to its right (rover-wire.js MOVES): a hand at x 0.2 is a slide to the left, x < 0.
 // THE SIGNS OF THE ROVER'S SIDEWAYS MOVE ARE NOT CHECKED ON THE REAL ROVER (rover-wire.js says so too).
-export const FORCE_FOLLOW={settleMs:400,nearestMm:150,farthestMm:320,deadMm:35,goneMm:480,goneMs:600,maxMs:20000,
-  stepMs:450,renewMs:200,sideDead:.12,sideFreshMs:700,minSpeed:20,maxSpeed:45,gainPerMm:.25,sideSpeed:30,recoilSpeed:40};
+// As Looi's end (28 Nov 2026, owner: «replichiamo il funzionamento perfetto di Loi»): the iPhone sends the hand's place
+// only while it sees the hand open (RobotForceHand); a closed fist or a hand gone stops those, and handLostMs without
+// one ends the Force. While the iPhone watches, the hand may be farther (an open hand seen by the camera starts the Force
+// at 40–70 cm): kept up to watchedFarthestMm, gone only beyond watchedGoneMm; without the iPhone, farthestMm and goneMm as
+// before (beyond them the sensor reads the person, not the hand; code review, 28 Nov 2026: one limit for both had
+// moved the hand kept alone to 48 cm, next to goneMm).
+export const FORCE_FOLLOW={settleMs:400,nearestMm:150,farthestMm:320,watchedFarthestMm:600,deadMm:35,goneMm:480,watchedGoneMm:900,goneMs:600,maxMs:20000,
+  handLostMs:1000,stepMs:450,renewMs:200,sideDead:.12,sideFreshMs:700,minSpeed:20,maxSpeed:45,gainPerMm:.25,sideSpeed:30,recoilSpeed:40};
 
 export class ForceFollow{
   constructor(limits=FORCE_FOLLOW){this.limits=limits;this.active=false;}
@@ -35,11 +41,14 @@ export class ForceFollow{
     if(!this.active||mm===undefined||!Number.isFinite(now))return undefined;
     const L=this.limits;
     if(now-this.from>=L.maxMs)return this.#end('time limit');
-    if(mm>=L.goneMm){if(now-this.seenAt>=L.goneMs)return this.#end('hand gone');return this.#move({x:0,y:0},now);}
+    // The iPhone has been telling where the open hand is, and has stopped: a fist, or the hand gone.
+    if(this.side&&now-this.side.at>=L.handLostMs)return this.#end('hand closed');
+    const gone=this.side?L.watchedGoneMm:L.goneMm;
+    if(mm>=gone){if(now-this.seenAt>=L.goneMs)return this.#end('hand gone');return this.#move({x:0,y:0},now);}
     this.seenAt=now;
     if(this.keep===undefined){
       if(now-this.from<L.settleMs)return this.#move({x:0,y:-L.recoilSpeed},now);
-      this.keep=Math.max(L.nearestMm,Math.min(L.farthestMm,mm));
+      this.keep=Math.max(L.nearestMm,Math.min(this.side?L.watchedFarthestMm:L.farthestMm,mm));
     }
     const off=mm-this.keep,y=Math.abs(off)<=L.deadMm?0:Math.sign(off)*Math.min(L.maxSpeed,L.minSpeed+(Math.abs(off)-L.deadMm)*L.gainPerMm);
     const side=this.side&&now-this.side.at<=L.sideFreshMs?this.side.x-.5:0,x=Math.abs(side)>L.sideDead?Math.sign(side)*L.sideSpeed:0;

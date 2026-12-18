@@ -12,7 +12,7 @@ const LONG_TOUCH_MS=800,MESSAGE_MS=8000;
 export function readableText(text){
   return String(text??'').replace(/[\u2018\u2019]/g,"'").replace(/[\u00ab\u00bb\u201c\u201d]/g,'"').replace(/\u2026/g,'...').replace(/\u2192/g,'>').replace(/[^\x20-\x7e\xa0-\xfe]/g,'');
 }
-import {portraitView,FACE_STYLES,MOUTH_BOXES,MOUTH_IMAGES,MOOD_MOUTH_BOXES,moodMouthImage,WAKE_BOXES,WAKE_STEPS,CALL_DOT,HAND_ICON,LIPS_BOXES} from 'robottino-portrait-state';
+import {portraitView,portraitLayers,FACE_STYLES,MOUTH_BOXES,MOUTH_IMAGES,MOOD_MOUTH_BOXES,moodMouthImage,WAKE_BOXES,WAKE_STEPS,CALL_DOT,HAND_ICON,LIPS_BOXES} from 'robottino-portrait-state';
 import {TouchReaction} from 'robottino-touch-reaction';
 export function createExpressiveFace(){
   const skins=new Map();
@@ -23,6 +23,9 @@ export function createExpressiveFace(){
       container.interval=66;this.state={};this.frame='';this.reaction=new TouchReaction();this.disposed=false;this.dancing=false;this.blinkAt=4490;this.blinkEnd=0;
       // The mouth is a small picture inside the portrait: changing it redraws only its box (MOUTH_BOXES).
       this.faceStyle='portrait';this.portrait=new Container(null,{left:0,top:0,width:320,height:240});container.add(this.portrait);
+      // A face that differs from the serene one only in a box (PORTRAIT_PATCHES): that box over the serene face, under
+      // everything else (mouth, eyes, dot, hand).
+      this.patch=new Content(null,{left:0,top:0,width:1,height:1,visible:false});this.portrait.add(this.patch);this.patchImage='';
       this.mouth=new Content(null,{left:0,top:0,width:1,height:1,visible:false});this.portrait.add(this.mouth);this.mouthImage=0;
       // The eyes while Robottino wakes up (setWake): a small picture over the serene face, like the mouth.
       this.eyes=new Content(null,{left:0,top:0,width:1,height:1,visible:false});this.portrait.add(this.eyes);this.eyesImage='';this.wake=undefined;
@@ -114,8 +117,9 @@ export function createExpressiveFace(){
       const waking=this.wake!==undefined,wakeBox=waking?WAKE_BOXES[style]:undefined;
       // Waking up: a face without the opening eyes (the white robot) shows its closed eyes until the last step.
       const view=waking?(wakeBox||this.wake>=WAKE_STEPS-1?portraitView({mouth:state.mouth},0,false,style):{base:'blink',mouth:0}):portraitView(this.lips?{...this.reaction.apply(state),lips:this.lips}:this.reaction.apply(state),time,time<this.blinkEnd,style);
-      const frame=prefix+view.base,image=view.mood?moodMouthImage(view.mouth||0):MOUTH_IMAGES[style][view.mouth];
-      const eyes=wakeBox?`${prefix}wake-${this.wake}`:'';
+      const layers=portraitLayers(style,view.base),frame=prefix+layers.frame,patch=layers.patch?prefix+layers.patch:'',image=view.mood?moodMouthImage(view.mouth||0):MOUTH_IMAGES[style][view.mouth];
+      // Over the serene face: the waking eyes, or a wink (portraitView), in the same box.
+      const eyeBox=wakeBox||(view.wink?WAKE_BOXES[style]:undefined),eyes=wakeBox?`${prefix}wake-${this.wake}`:view.wink?`${prefix}wink-${view.wink}`:'';
       const dot=this.callDot&&Math.floor(time/CALL_DOT.blinkMs)%2===0?`${prefix}call-dot`:'';
       if(dot!==this.dotImage){
         this.dotImage=dot;
@@ -138,8 +142,8 @@ export function createExpressiveFace(){
         this.eyesImage=eyes;
         if(!eyes)this.eyes.visible=false;
         else try{
-          if(!skins.has(eyes))skins.set(eyes,new Skin({texture:new Texture(`${eyes}.png`),x:0,y:0,width:wakeBox.width,height:wakeBox.height}));
-          this.eyes.coordinates={left:wakeBox.left,top:wakeBox.top,width:wakeBox.width,height:wakeBox.height};this.eyes.skin=skins.get(eyes);this.eyes.visible=true;
+          if(!skins.has(eyes))skins.set(eyes,new Skin({texture:new Texture(`${eyes}.png`),x:0,y:0,width:eyeBox.width,height:eyeBox.height}));
+          this.eyes.coordinates={left:eyeBox.left,top:eyeBox.top,width:eyeBox.width,height:eyeBox.height};this.eyes.skin=skins.get(eyes);this.eyes.visible=true;
         }catch(error){this.eyes.visible=false;this.onFaceError?.(error,eyes);}
       }
       if(frame!==this.frame){
@@ -147,6 +151,15 @@ export function createExpressiveFace(){
           if(!skins.has(frame))skins.set(frame,new Skin({texture:new Texture(`${frame}.png`),x:0,y:0,width:320,height:240}));
           this.portrait.skin=skins.get(frame);this.frame=frame;
         }catch(error){this.frame=frame;this.onFaceError?.(error,frame);}
+      }
+      if(patch!==this.patchImage){
+        this.patchImage=patch;
+        if(!patch)this.patch.visible=false;
+        else try{
+          const box=layers.box;
+          if(!skins.has(patch))skins.set(patch,new Skin({texture:new Texture(`${patch}.png`),x:0,y:0,width:box.width,height:box.height}));
+          this.patch.coordinates={left:box.left,top:box.top,width:box.width,height:box.height};this.patch.skin=skins.get(patch);this.patch.visible=true;
+        }catch(error){this.patch.visible=false;this.onFaceError?.(error,patch);}
       }
       const name=view.lips?`${prefix}lips-${view.lips}`:image?`${prefix}${view.mood?view.mood+'-':''}mouth-${image}`:'';
       if(name===this.mouthImage)return;

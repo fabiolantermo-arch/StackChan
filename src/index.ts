@@ -53,12 +53,16 @@ export default { async fetch(request: Request, env: Env): Promise<Response> {
     if (!await env.CHAT_SESSIONS.getByName('quota:owner').consume()) return json({error:'rate_limit_exceeded'},429,origin);
     let provider='elevenlabs';
     try{provider=(await env.ROBOT_MEMORY.getByName('owner').preferences()).provider;}catch{}
-    const target=new URL(request.url);const audio=url.searchParams.get('audio'),mic=url.searchParams.get('mic'),face=url.searchParams.get('face');target.search='?provider='+provider+'&sessionId=robot'+(audio==='ulaw'||audio==='ima'?'&audio='+audio:'')+(audio==='ima'&&mic==='alaw'?'&mic=alaw':'')+(audio==='ima'&&url.searchParams.get('lips')==='1'?'&lips=1':'')+(FACE_IDS.includes(face as typeof FACE_IDS[number])?'&face='+face:'');
+    const target=new URL(request.url);const audio=url.searchParams.get('audio'),mic=url.searchParams.get('mic'),face=url.searchParams.get('face');target.search='?provider='+provider+'&sessionId=robot'+(audio==='ulaw'||audio==='ima'?'&audio='+audio:'')+(audio==='ima'&&(mic==='alaw'||mic==='alaw8')?'&mic='+mic:'')+(audio==='ima'&&url.searchParams.get('lips')==='1'?'&lips=1':'')+(FACE_IDS.includes(face as typeof FACE_IDS[number])?'&face='+face:'');
     // A robot with the agent's tools (robot-tools.ts) says so; the approximate place of its connection (Cloudflare's
     // estimate, rounded to 0.1°) is for the weather of its greeting, passed inside the Worker only.
     if(url.searchParams.get('tools')==='1')target.search+='&tools=1';
     // Its rover answers (15 Nov 2026): «destra», «avanti»… go to the rover first (robot-tools.ts ROVER_ON_RULE).
     if(url.searchParams.get('rover')==='1')target.search+='&rover=1';
+    // The robot can explore (&explore=1), was asked to (&exploring=1: no weather), can look for a thing (&find=1), was
+    // opened by a voice (&heard=1). Lost here until 29 Nov 2026 (owner: «evita i dati sul meteo»: the weather was still
+    // in the greeting): the service never saw them from the real robot, only in the tests that skip this route.
+    for(const flag of ['explore','exploring','find','heard'])if(url.searchParams.get(flag)==='1')target.search+='&'+flag+'=1';
     const forwarded=new Request(target,request),place=fixedPlace(env.WEATHER_PLACE)??placeOf((request as Request&{cf?:unknown}).cf);
     forwarded.headers.delete('x-robottino-place');if(place)forwarded.headers.set('x-robottino-place',place);
     return env.CHAT_SESSIONS.getByName('stream:'+provider+':robot').fetch(forwarded);

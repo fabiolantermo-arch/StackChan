@@ -59,6 +59,10 @@ it('relays live video, screen pixels and bidirectional audio only after device A
 it('forwards bounded head and face commands and rejects uncalibrated motion',async()=>{
   const h=await setup();const motion=await ack(h,'motion',{yaw:5,pitch:-5,unexpected:'not forwarded'});expect(motion.yaw).toBe(5);expect(motion.unexpected).toBeUndefined();
   await ack(h,'mirror',{yaw:1,pitch:2,leftEye:.1,rightEye:.9,mouth:.5,followHead:false});
+  // «Imitazione» as Looi (28 Nov 2026): the expression seen, from a fixed list, only on mirror.
+  expect((await ack(h,'mirror',{yaw:0,pitch:0,leftEye:1,rightEye:.1,mouth:0,followHead:false,expression:'wink_right'})).expression).toBe('wink_right');
+  expect((await ack(h,'motion',{yaw:1,pitch:-1,expression:'laugh'})).expression).toBeUndefined();
+  for(const expression of ['smirk',1,''])expect(command({type:'command',id:'x',action:'mirror',yaw:0,pitch:0,leftEye:1,rightEye:1,mouth:0,followHead:false,expression})).toBe(false);
   const limited=await setup({calibrated:false});limited.app.send({type:'command',id:'uncalibrated',action:'motion',yaw:1,pitch:-1});
   expect((await limited.app.next(value=>value.id==='uncalibrated')).error).toBe('capability_unavailable');
 });
@@ -195,11 +199,12 @@ it('forwards only bounded dances, stripped to known fields, and requires enabled
   locked.app.send({type:'command',id,action:'dance',steps:[step]});
   expect(await locked.app.next(value=>value.id===id)).toMatchObject({ok:false,error:'capability_unavailable'});
 });
-it('forwards the rover keys with only the move and a short time; anything else is refused',async()=>{
-  const h=await setup({motion:false});const request=await ack(h,'rover',{move:'turnLeft',ms:500,speed:100});
-  expect(request).toMatchObject({action:'rover',move:'turnLeft',ms:500});expect(request.speed).toBeUndefined();
+it('forwards the rover keys with only the move, a short time and the joystick\'s speed (27 Nov 2026); anything else is refused',async()=>{
+  const h=await setup({motion:false});const request=await ack(h,'rover',{move:'turnLeft',ms:500,speed:100,level:3});
+  expect(request).toMatchObject({action:'rover',move:'turnLeft',ms:500,speed:100});expect(request.level).toBeUndefined();
+  const plain=await ack(h,'rover',{move:'back',ms:500});expect(plain.speed).toBeUndefined();
   expect(command({type:'command',id:'g',action:'rover',move:'gripOpen',ms:200})).toBe(true);expect(command({type:'command',id:'g',action:'rover',move:'gripClose',ms:200})).toBe(true);expect(command({type:'command',id:'g',action:'rover',move:'gripHalf',ms:200})).toBe(true);
-  for(const extra of [{move:'jump',ms:500},{move:'forward',ms:5000},{move:'forward',ms:100},{move:'forward',ms:1.5},{move:'forward'}])
+  for(const extra of [{move:'jump',ms:500},{move:'forward',ms:5000},{move:'forward',ms:100},{move:'forward',ms:1.5},{move:'forward'},{move:'forward',ms:500,speed:101},{move:'forward',ms:500,speed:4},{move:'forward',ms:500,speed:2.5},{move:'forward',ms:500,speed:'50'}])
     expect(command({type:'command',id:'x',action:'rover',...extra})).toBe(false);
 });
 it('forwards the speaker volume as a whole level 1…10 and nothing else',async()=>{
@@ -226,12 +231,24 @@ it('forwards the motions switch as on or off and nothing else',async()=>{
   expect(request).toMatchObject({action:'motions',on:false});expect(request.level).toBeUndefined();
   for(const extra of [{on:'yes'},{on:1},{}])expect(command({type:'command',id:'x',action:'motions',...extra})).toBe(false);
 });
+it('forwards the Force switch and tells the app whether it is on (29 Nov 2026, «In app metti un selettore per abilitare e disabilitare la forza»)',async()=>{
+  const h=await setup({motion:false});const request=await ack(h,'force',{on:false,level:3});
+  expect(request).toMatchObject({action:'force',on:false});expect(request.level).toBeUndefined();
+  for(const extra of [{on:'yes'},{on:1},{}])expect(command({type:'command',id:'x',action:'force',...extra})).toBe(false);
+  const {caps}=await import('../src/robot-wire');const base={hardwareVerified:true,calibrated:true,motion:true,camera:true,audio:true,screen:true};
+  expect(caps({...base,force:true})?.force).toBe(true);expect(caps({...base,force:'yes'})?.force).toBe(false);expect(caps(base)?.force).toBe(false);
+});
 it('forwards the «Chiamata con lo sguardo» switch and tells the app whether it is on (21 Nov 2026)',async()=>{
   const h=await setup({motion:false});const request=await ack(h,'gazeCall',{on:true,level:3});
   expect(request).toMatchObject({action:'gazeCall',on:true});expect(request.level).toBeUndefined();
   for(const extra of [{on:'yes'},{on:1},{}])expect(command({type:'command',id:'x',action:'gazeCall',...extra})).toBe(false);
   const {caps}=await import('../src/robot-wire');const base={hardwareVerified:true,calibrated:true,motion:true,camera:true,audio:true,screen:true};
   expect(caps({...base,gazeCall:true})?.gazeCall).toBe(true);expect(caps({...base,gazeCall:'yes'})?.gazeCall).toBe(false);expect(caps(base)?.gazeCall).toBe(false);
+});
+it('forwards «Inizia chiamata» from the Robot tab: the robot\'s conversation on or off, nothing else (29 Nov 2026)',async()=>{
+  const h=await setup({motion:false});const request=await ack(h,'talk',{on:true,level:3,x:.5,text:'ciao'});
+  expect(request).toMatchObject({action:'talk',on:true});expect(request.level).toBeUndefined();expect(request.x).toBeUndefined();expect(request.text).toBeUndefined();
+  for(const extra of [{on:'yes'},{on:1},{}])expect(command({type:'command',id:'x',action:'talk',...extra})).toBe(false);
 });
 it('forwards «Esplora» from the Studio and tells the app while the robot explores (23 Nov 2026)',async()=>{
   const h=await setup({motion:false});const request=await ack(h,'explore',{on:true,level:3,x:.5});
@@ -257,6 +274,10 @@ it('forwards the rover follow switch and tells the app whether the rover and the
   const base={hardwareVerified:true,calibrated:true,motion:true,camera:true,audio:true,screen:true};
   expect(caps({...base,climate:{t:22.34,h:41.6,p:101325.4,x:1}})?.climate).toEqual({t:22.3,h:42,p:101325});
   expect(caps({...base,climate:{t:300,h:41}})?.climate).toBeUndefined();expect(caps({...base,climate:{t:20,h:40,p:5}})?.climate).toEqual({t:20,h:40});
+  // The StickC on the rover (29 Nov 2026): its battery to the iPhone, only plausible numbers and booleans.
+  expect(caps({...base,stickc:{v:3.4891,pct:5,charging:true,powered:true,x:1}})?.stickc).toEqual({v:3.49,pct:5,charging:true,powered:true});
+  expect(caps({...base,stickc:{v:9,pct:5,charging:true,powered:true}})?.stickc).toBeUndefined();expect(caps({...base,stickc:{v:3.9,pct:150,charging:false,powered:false}})?.stickc).toBeUndefined();
+  expect(caps({...base,stickc:{v:3.9,pct:70,charging:'yes',powered:false}})?.stickc).toBeUndefined();expect(caps({...base,stickc:'<b>'})?.stickc).toBeUndefined();
 });
 it('lets only the robot credential open the robot conversation, with the saved provider',async()=>{
   const {vi}=await import('vitest');

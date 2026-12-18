@@ -26,8 +26,10 @@ async function setup(){
   const face=new SourceTextModule(await readFile(new URL('./face.js',import.meta.url),'utf8'),{context});
   await face.link(async name=>{if(!modules.has(name))modules.set(name,new SourceTextModule(await readFile(new URL(paths[name],import.meta.url),'utf8'),{context}));return modules.get(name);});
   await face.evaluate();const view=face.namespace.createExpressiveFace();
-  const mouth=()=>{const m=view.children[0].children[0];return m.visible?m.skin.texture.name:null;};
-  return{view,time:value=>{now=value;view.time=value;view.behavior.onTimeChanged(view);},frame:()=>view.children[0].skin.texture.name,mouth,box:()=>({...view.children[0].children[0].coordinates})};
+  const mouth=()=>{const m=view.behavior.mouth;return m.visible?m.skin.texture.name:null;};
+  // The picture the screen shows: a patch over the serene face counts as the whole face it makes (PORTRAIT_PATCHES).
+  const frame=()=>{const p=view.behavior.patch;return p.visible?p.skin.texture.name.replace('-patch',''):view.children[0].skin.texture.name;};
+  return{view,time:value=>{now=value;view.time=value;view.behavior.onTimeChanged(view);},frame,base:()=>view.children[0].skin.texture.name,patch:()=>view.behavior.patch.visible?view.behavior.patch.skin.texture.name:null,patchBox:()=>({...view.behavior.patch.coordinates}),mouth,box:()=>({...view.behavior.mouth.coordinates})};
 }
 test('touch smile yields to speech and restores the latest base expression',async()=>{
   const h=await setup();assert.equal(h.frame(),'girl-neutral.png');
@@ -170,7 +172,8 @@ test('scared (emotion 6, the robot turned over): the redhead has her scared pict
   // Every picture the scared face needs is in the MOD and is the right size.
   const {readFileSync}=await import('node:fs'),manifest=JSON.parse(readFileSync(new URL('./manifest.json',import.meta.url),'utf8')).resources['*-color'];
   const size=name=>{const png=readFileSync(new URL(`./assets/${name}.png`,import.meta.url));return [png.readUInt32BE(16),png.readUInt32BE(20)];};
-  assert.ok(manifest.includes('./assets/red-scared'));assert.deepEqual(size('red-scared'),[320,240]);
+  // Since 28 Nov 2026 the scared face is a patch over the serene one (PORTRAIT_PATCHES; portrait-patches.test.mjs).
+  assert.ok(manifest.includes('./assets/red-scared-patch'));assert.deepEqual(size('red-scared'),[320,240]);
   for(let n=1;n<=4;n++){assert.ok(manifest.includes(`./assets/red-scared-mouth-${n}`));assert.deepEqual(size(`red-scared-mouth-${n}`),[56,40]);}
 });
 test('the shapes of the lips: the redhead shows the picture of the letter over her serene face, the other faces and the angry, sad and scared ones keep their mouths (16 Nov 2026)',async()=>{
@@ -233,7 +236,7 @@ test('the angry and sad faces talk with their own mouths and do not blink; the o
 });
 test('waking up: the eyes are a small picture over the serene face, step by step; no blinking meanwhile; the white robot opens at once (14 Nov 2026)',async()=>{
   const h=await setup(),{WAKE_BOXES,WAKE_STEPS}=await import('./portrait-state.js');
-  const eyes=()=>{const e=h.view.children[0].children[1];return e.visible?e.skin.texture.name:null;},box=()=>({...h.view.children[0].children[1].coordinates});
+  const eyes=()=>{const e=h.view.behavior.eyes;return e.visible?e.skin.texture.name:null;},box=()=>({...h.view.behavior.eyes.coordinates});
   h.view.behavior.setWake(h.view,0);assert.equal(h.frame(),'girl-neutral.png');assert.equal(eyes(),'girl-wake-0.png');assert.deepEqual(box(),WAKE_BOXES.portrait);
   // A blink falls in the middle: the face stays serene with the closed eyes over it.
   h.time(4500);assert.equal(h.frame(),'girl-neutral.png');assert.equal(eyes(),'girl-wake-0.png');
@@ -257,10 +260,10 @@ test('the pictures of the opening eyes are in the MOD, the size of their box',as
 });
 test('the hand of a gesture in the top left corner for 2.5 s, on the corner of each face (23 Nov 2026: «una piccola iconcina con la mano… in alto a sinistra»)',async()=>{
   const h=await setup(),{HAND_ICON,FACE_STYLES}=await import('./portrait-state.js');
-  const hand=()=>{const d=h.view.children[0].children[3];return d.visible?d.skin.texture.name:null;};
+  const hand=()=>{const d=h.view.behavior.hand;return d.visible?d.skin.texture.name:null;};
   assert.equal(hand(),null);
   h.time(1000);assert.equal(h.view.behavior.setHand(h.view,'thumbsUp'),true);assert.equal(hand(),'girl-hand-thumbsUp.png');
-  assert.deepEqual({...h.view.children[0].children[3].coordinates},{left:HAND_ICON.left,top:HAND_ICON.top,width:HAND_ICON.size,height:HAND_ICON.size});
+  assert.deepEqual({...h.view.behavior.hand.coordinates},{left:HAND_ICON.left,top:HAND_ICON.top,width:HAND_ICON.size,height:HAND_ICON.size});
   h.time(2000);h.view.behavior.setHand(h.view,'victory');assert.equal(hand(),'girl-hand-victory.png','another gesture: its hand');
   h.view.behavior.setStyle(h.view,'redhead');assert.equal(hand(),'red-hand-victory.png','the other face: its own corner');
   h.time(4400);assert.equal(hand(),'red-hand-victory.png');h.time(4600);assert.equal(hand(),null,'2.5 s later: gone');
@@ -275,10 +278,10 @@ test('the hand of a gesture in the top left corner for 2.5 s, on the corner of e
 });
 test('during a conversation a red dot blinks in the top right corner, on the corner of each face (14 Nov 2026)',async()=>{
   const h=await setup(),{CALL_DOT,FACE_STYLES}=await import('./portrait-state.js');
-  const dot=()=>{const d=h.view.children[0].children[2];return d.visible?d.skin.texture.name:null;};
+  const dot=()=>{const d=h.view.behavior.dot;return d.visible?d.skin.texture.name:null;};
   assert.equal(dot(),null,'no conversation: no dot');
   h.view.behavior.setCallDot(h.view,true);h.time(1000);assert.equal(dot(),'girl-call-dot.png');
-  assert.deepEqual({...h.view.children[0].children[2].coordinates},{left:CALL_DOT.left,top:CALL_DOT.top,width:CALL_DOT.size,height:CALL_DOT.size});
+  assert.deepEqual({...h.view.behavior.dot.coordinates},{left:CALL_DOT.left,top:CALL_DOT.top,width:CALL_DOT.size,height:CALL_DOT.size});
   h.time(1500);assert.equal(dot(),null,'half a second off');h.time(2000);assert.equal(dot(),'girl-call-dot.png','and on again');
   h.view.behavior.setStyle(h.view,'redhead');assert.equal(dot(),'red-call-dot.png','the other face: its own corner');
   h.view.behavior.setCallDot(h.view,false);assert.equal(dot(),null,'the conversation ends: gone');
@@ -303,4 +306,16 @@ test('the curly redhead (23 Nov 2026: «una nuova mascotte… deve essere selezi
   for(const name of needed)assert.ok(manifest.includes(`./assets/curly-${name}`),name);
   assert.ok(WAKE_BOXES.curly,'her eyes open slowly when she wakes up');
   assert.ok(PORTRAIT_FRAMES.every(f=>!f.startsWith('talk')||!manifest.includes(`./assets/curly-${f}`)),'the talking frames stay out of the MOD: only the mouths go over the serene face');
+});
+test('room in the robot (28 Nov 2026): a face that differs from the serene one only in a box is that box over the serene face, under the mouth and the rest',async()=>{
+  const {PORTRAIT_PATCHES}=await import('./portrait-state.js');
+  const h=await setup();h.view.behavior.setStyle(h.view,'redhead');
+  h.view.behavior.onFaceUpdate(h.view,{emotion:3});h.time(1100);
+  assert.equal(h.base(),'red-neutral.png');assert.equal(h.patch(),'red-happy-patch.png');
+  const {frames,...box}=PORTRAIT_PATCHES.redhead;assert.deepEqual(h.patchBox(),box);
+  assert.equal(h.view.children[0].children[0],h.view.behavior.patch,'drawn first: under the mouth, the eyes, the dot and the hand');
+  h.view.behavior.onFaceUpdate(h.view,{emotion:1,mouth:{open:.58}});h.time(1200);assert.equal(h.patch(),'red-angry-patch.png');assert.equal(h.mouth(),'red-angry-mouth-3.png','its mouth over it');
+  h.view.behavior.onFaceUpdate(h.view,{emotion:0,mouth:{open:0}});h.time(1300);assert.equal(h.patch(),null,'serene: no patch');assert.equal(h.base(),'red-neutral.png');
+  // A face kept whole (the curly redhead's pictures differ all over): as before.
+  h.view.behavior.setStyle(h.view,'curly');h.view.behavior.onFaceUpdate(h.view,{emotion:3});h.time(1400);assert.equal(h.base(),'curly-happy.png');assert.equal(h.patch(),null);
 });

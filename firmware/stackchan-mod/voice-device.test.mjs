@@ -33,7 +33,7 @@ const imaFrame=(levels,chunks=24,sample=6000)=>{
   return frame;
 };
 const QUEUE=24; // the host's audioOut.queueLength
-async function launch({verified=true,token='test-device-credential-not-a-real-secret',busy=0,alaw=true,faceStyle,greetingMs,trace,rssi,tool,agenda,rover,room,explore}={}){
+async function launch({verified=true,token='test-device-credential-not-a-real-secret',busy=0,alaw=true,faceStyle,greetingMs,trace,rssi,tool,agenda,rover,room,explore,exploreWanted}={}){
   const context=createContext({console,ArrayBuffer,SharedArrayBuffer,Uint8Array,Int16Array,DataView,JSON,Math,Number,String,Promise,...(trace?{trace}:{})});
   const sockets=[],timers=new Map(),inputs=[],outputs=[],calls=[],faults={mic:0};let tick=1000,id=0;
   class Socket{static handshake=2;static receive=3;static disconnect=-1;constructor(options){this.options=options;this.sent=[];this.bufferedAmount=0;sockets.push(this);}write(value){if(this.fail)throw Error(this.fail);this.sent.push(value);}close(){this.closed=true;}}
@@ -80,7 +80,7 @@ async function launch({verified=true,token='test-device-credential-not-a-real-se
     'embedded:io/audio/in':{default:Input},'pins/audioout':{default:Output}};
   const ns=await load(context,'./voice-device.js',modules);
   const robot={face:{setMouthOpen(v){calls.push(['mouth',v]);}},connectivity:{network:{ready:Promise.resolve()}},audio:{acquireExclusive(){if(busy-->0)throw Error('audio busy');calls.push(['audio.reserve']);return()=>calls.push(['audio.release']);}}};
-  const hooks={stats(text,test){calls.push(['stats',text,test]);},lips(name){calls.push(['lips',name]);},listening(){calls.push(['listening']);},ended(reason){calls.push(['ended',reason]);},memory(e){calls.push(['memory',e]);},mood(m){calls.push(['mood',m]);},see(){calls.push(['see']);},timer(t){calls.push(['timer',t]);},head(c){calls.push(['head',c]);},face(c){calls.push(['face',c]);},...(faceStyle===undefined?{}:{faceStyle}),...(greetingMs===undefined?{}:{greetingMs}),...(rover===undefined?{}:{roverReady:()=>rover,rover(c){calls.push(['rover',c]);}}),...(explore===undefined?{}:{explore(c){calls.push(['explore',c]);return explore;}})};
+  const hooks={call(kind){calls.push(['call',kind]);},explored(said){calls.push(['explored',said]);},stats(text,test){calls.push(['stats',text,test]);},lips(name){calls.push(['lips',name]);},listening(){calls.push(['listening']);},ended(reason){calls.push(['ended',reason]);},memory(e){calls.push(['memory',e]);},mood(m){calls.push(['mood',m]);},see(){calls.push(['see']);},timer(t){calls.push(['timer',t]);},head(c){calls.push(['head',c]);},face(c){calls.push(['face',c]);},...(faceStyle===undefined?{}:{faceStyle}),...(greetingMs===undefined?{}:{greetingMs}),...(rover===undefined?{}:{roverReady:()=>rover,rover(c){calls.push(['rover',c]);}}),...(explore===undefined?{}:{explore(c){calls.push(['explore',c]);return explore;}}),...(exploreWanted===undefined?{}:{exploreWanted:()=>exploreWanted})};
   if(tool){hooks.tool=tool;hooks.agenda=()=>agenda??[];hooks.room=()=>room;}
   const voice=ns.createVoiceDevice(robot,hooks);
   const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};
@@ -113,6 +113,17 @@ test('the microphone waits for Robottino\'s greeting: a noise at the opening no 
   assert.equal(h.inputs.length,1,'the greeting is over: now it listens');assert.ok(h.inputs[0].started);assert.equal(h.voice.phase,'listening');
   // The timer of the wait fires later: nothing more to do.
   h.tick(6000);h.runOnce();assert.equal(h.inputs.length,1);h.voice.stop();
+});
+test('opened by a voice («senza ripetere», 28 Nov 2026): &heard=1, what was heard goes first, the microphone at once; without A-law nothing changes',async()=>{
+  const said=[new Uint8Array([0x52,0x42,0x48,0x31,1,2,3]),new Uint8Array([0x52,0x42,0x48,0x31,4,5])];
+  const h=await launch({greetingMs:3000});await h.voice.start(said);
+  assert.match(h.sockets[0].options.path,/&heard=1/);h.handshake();h.receive(READY);
+  const sent=h.sockets[0].sent.filter(v=>typeof v!=='string');
+  assert.deepEqual(sent.slice(0,2).map(v=>[...new Uint8Array(v.buffer??v)]),said.map(p=>[...p]),'what was heard, in order, before anything else');
+  assert.equal(h.inputs.length,1,'no greeting to wait for: listening at once');h.voice.stop();
+  const again=await launch({greetingMs:3000});await again.voice.start();assert.doesNotMatch(again.sockets[0].options.path,/heard/,'a conversation opened otherwise: as always');again.voice.stop();
+  const mu=await launch({greetingMs:3000,alaw:false});await mu.voice.start(said);assert.doesNotMatch(mu.sockets[0].options.path,/heard/,'no A-law encoder: the pieces are not sent');
+  mu.handshake();mu.receive(READY);assert.equal(mu.inputs.length,0,'and the greeting is waited for');mu.voice.stop();
 });
 test('no greeting at all: the microphone opens after the wait; with OpenAI (no greeting asked) at once',async()=>{
   const h=await launch({greetingMs:3000});await h.voice.start();h.handshake();h.receive(READY);
@@ -212,7 +223,9 @@ test('robot conversation uses OpenAI rates and ends on silence, timeout or provi
   // OpenAI keeps streaming silence: it must neither take the turn from the microphone nor count as activity.
   const silent=a.sent().length;a.receive({type:'session.output_audio.delta',delta:pcm(0,480)});assert.equal(a.outputs.length,0,'no speaker for silence');
   a.inputs[0].options.onReadable.call(a.inputs[0],4800);assert.equal(a.sent().length,silent+1,'silence from the provider keeps the microphone open');
-  a.tick(32000);a.runTimers();assert.deepEqual(a.calls.at(-1),['ended','silence']);
+  // 40 s of silence since 29 Nov 2026 («Aumentiamo a 40 il tempo massimo di stand-by»): still on after 32 s.
+  a.tick(32000);a.runTimers();assert.ok(!a.calls.some(([n])=>n==='ended'),'32 s quiet: still on');
+  a.tick(42000);a.runTimers();assert.deepEqual(a.calls.at(-1),['ended','silence']);
   const b=await launch();await b.voice.start();b.tick(12000);b.runTimers();assert.deepEqual(b.calls.at(-1),['ended','connect_timeout']);
   const c=await launch();await c.voice.start();c.handshake();c.receive({type:'error'});assert.deepEqual(c.calls.at(-1),['ended','provider_error']);assert.ok(c.calls.some(([n])=>n==='audio.release'));
   const d=await launch();await d.voice.start();d.disconnect();assert.deepEqual(d.calls.at(-1),['ended','closed']);
@@ -540,7 +553,7 @@ test('rover first (15 Nov 2026): with the rover answering, «vai avanti», «des
   assert.deepEqual(heard('Vai avanti.'),[['rover',{move:'forward'}]]);assert.deepEqual(heard('Indietro.'),[['rover',{move:'back'}]]);
   assert.deepEqual(heard('Destra.'),[['rover',{move:'left'}]]);assert.deepEqual(heard('Spostati a sinistra.'),[['rover',{move:'right'}]]);
   assert.deepEqual(heard('Girati a destra.'),[['rover',{move:'turnLeft'}]]);assert.deepEqual(heard('Voltati a sinistra.'),[['rover',{move:'turnRight'}]]);
-  assert.deepEqual(heard('Fermati.'),[['rover',{move:'stop'}]]);assert.deepEqual(heard('Vieni qui.'),[['rover',{move:'forward'}]]);
+  assert.deepEqual(heard('Ferma il rover.'),[['rover',{move:'stop'}]],'«fermati» alone now stops everything (callCommand, 29 Nov 2026)');assert.deepEqual(heard('Vieni qui.'),[['rover',{move:'forward'}]]);
   // The gripper (15 Nov 2026).
   assert.deepEqual(heard('Apri la pinza.'),[['rover',{move:'gripOpen'}]]);assert.deepEqual(heard('Robottino, chiudi la pinza!'),[['rover',{move:'gripClose'}]]);
   assert.deepEqual(heard('Afferralo.'),[['rover',{move:'gripClose'}]]);assert.deepEqual(heard('Molla.'),[['rover',{move:'gripOpen'}]]);
@@ -727,6 +740,28 @@ test('«Esplora la stanza» (23 Nov 2026): with or without the rover (without, t
     assert.equal(h.voice.explore(true,true,true),true);same(h.sent().at(-1),{type:'explore',on:true,say:true,still:true});
   }
   const old=await listening({rover:false});assert.doesNotMatch(old.sockets[0].options.path,/explore/,'a robot that cannot: nothing said');
+  // The call opened by «Esplora» (owner, 29 Nov 2026: «evita i dati sul meteo»): &exploring=1, only then.
+  const asked=await listening({rover:true,explore:true,exploreWanted:true});assert.match(asked.sockets[0].options.path,/&explore=1&exploring=1/);
+  const plain=await listening({rover:true,explore:true,exploreWanted:false});assert.doesNotMatch(plain.sockets[0].options.path,/exploring/);
+});
+test('«Cerca la tazza» (28 Nov 2026): the silence limit waits from the search\'s start, not from its first question; the end says whether the photo is on the screen',async()=>{
+  const h=await listening({tool(){return {ok:true};}});
+  h.tick(3000);h.receive({type:'robot.tool',id:9,tool:'find',object:'tazza'});await h.flush();
+  same(h.sent().at(-1),{type:'robot.tool.result',id:9,ok:true});
+  for(let t=3000;t<=90000;t+=1000){h.tick(t);h.runTimers();}
+  assert.ok(!h.calls.some(([n])=>n==='ended'),'searching, quiet, no question yet: still on');
+  h.voice.find({look:true,views:5,id:3});same(h.sent().at(-1),{type:'find',look:true,views:5,id:3},'the question: how many pictures, its number');
+  // Third review (28 Nov 2026): each picture's number before it, and the question names them.
+  {const {parseVoiceEvent}=await voiceWire();
+   same(parseVoiceEvent(JSON.stringify({type:'robot.find',tile:0,x:.4,y:.6,id:2,text:'Tazza blu sul tavolo'})),{type:'find',tile:0,x:.4,y:.6,id:2,text:'Tazza blu sul tavolo'},'the check\'s description for under the photo');
+   assert.equal(parseVoiceEvent(JSON.stringify({type:'robot.find',tile:0,text:7})).text,undefined);}
+  h.voice.find({view:4});same(h.sent().at(-1),{type:'find',view:4},'the number of the picture about to come');
+  h.voice.find({look:true,views:2,ids:[4,6],id:5});same(h.sent().at(-1),{type:'find',look:true,views:2,ids:[4,6],id:5});
+  h.voice.find({look:true,views:2,ids:[4,'x'],id:6});same(h.sent().at(-1),{type:'find',look:true,views:2,id:6},'numbers that are not numbers do not go');
+  assert.equal(h.voice.find({on:false,found:true,shown:false}),true);same(h.sent().at(-1),{type:'find',on:false,found:true,shown:false},'found, photo not shown: said so');
+  h.voice.find({on:false,found:false,shown:true});same(h.sent().at(-1),{type:'find',on:false,found:false,shown:false});
+  h.tick(125000);h.runTimers();assert.ok(!h.calls.some(([n])=>n==='ended'),'35 s after the end: still on (40 s)');
+  h.tick(131000);h.runTimers();assert.deepEqual(h.calls.at(-1),['ended','silence'],'over: the silence counts again');
 });
 test('«Esplora» (23 Nov 2026): no end for 30 s of silence while exploring («quando è in esplorazione non deve esserci il timer dei 30 secondi di silenzio»); while a picture goes out the microphone gives way to it',async()=>{
   const h=await listening({explore:true}),socket=h.sockets[0],audio=()=>h.sent().filter(m=>m.audio).length;
@@ -734,12 +769,38 @@ test('«Esplora» (23 Nov 2026): no end for 30 s of silence while exploring («q
   for(let t=2000;t<=120000;t+=1000){h.tick(t);h.runTimers();}
   assert.ok(!h.calls.some(([n])=>n==='ended'),'two minutes quiet while exploring: still on');
   h.voice.explore(false);h.tick(125000);h.runTimers();assert.ok(!h.calls.some(([n])=>n==='ended'),'the silence counts again from the end');
-  h.tick(156000);h.runTimers();assert.deepEqual(h.calls.at(-1),['ended','silence']);
+  h.tick(156000);h.runTimers();assert.ok(!h.calls.some(([n])=>n==='ended'),'31 s after: still on (40 s)');
+  h.tick(166000);h.runTimers();assert.deepEqual(h.calls.at(-1),['ended','silence']);
   const g=await listening(),gs=g.sockets[0],sent=()=>g.sent().filter(m=>m.audio).length;
   gs.bufferedAmount=8000;g.mic.options.onReadable.call(g.mic,3200);assert.equal(sent(),1,'8 KB waiting: the microphone goes on');
-  g.voice.look('start');g.mic.options.onReadable.call(g.mic,3200);assert.equal(sent(),1,'a picture to send: the microphone gives way above 4 KB');
-  gs.bufferedAmount=1000;g.mic.options.onReadable.call(g.mic,3200);assert.equal(sent(),2,'room: both');
-  gs.bufferedAmount=8000;g.voice.look('sent');g.mic.options.onReadable.call(g.mic,3200);assert.equal(sent(),3,'the picture is out: as before');
+  // A JPEG picture (29 Nov 2026, 14:55: a few KB; giving way to it dropped up to half the owner's voice): the microphone
+  // keeps its place, and the piece goes with up to 8 KB waiting.
+  const jpegPiece=new Uint8Array(20);jpegPiece.set([0x52,0x4a,0x50,0x47]);
+  // (sent() counts the binary messages: the JPEG piece is one of them.)
+  g.voice.look('start');assert.equal(g.voice.picture(jpegPiece),true,'a JPEG piece goes with 8 KB waiting');assert.equal(sent(),2);
+  g.mic.options.onReadable.call(g.mic,3200);assert.equal(sent(),3,'and the microphone goes on');
+  gs.bufferedAmount=9000;assert.equal(g.voice.picture(jpegPiece),false,'over 8 KB it waits');
+  g.mic.options.onReadable.call(g.mic,3200);assert.equal(sent(),4,'the microphone still goes on');
+  g.voice.look('sent');
+  // Rows of RGB565 (a host without the compressor; 29 Nov 2026, 13:14: each view took 4–9 s to leave): a piece offered
+  // in the last 0.3 s is enough for the microphone to give way, and 0.3 s after the last one it goes on as before.
+  g.tick(5000);gs.bufferedAmount=8000;assert.equal(g.voice.picture(new Uint8Array(10)),false,'no room for the piece yet');
+  g.mic.options.onReadable.call(g.mic,3200);assert.equal(sent(),4,'a picture of rows waiting: the microphone gives way above 4 KB');
+  g.tick(5400);g.mic.options.onReadable.call(g.mic,3200);assert.equal(sent(),5,'no piece for 0.4 s: as before');
+  // And with rows, a picture asked for («look») makes it give way until it is out.
+  g.voice.look('start');g.mic.options.onReadable.call(g.mic,3200);assert.equal(sent(),5,'a picture to send: the microphone gives way above 4 KB');
+  gs.bufferedAmount=1000;g.mic.options.onReadable.call(g.mic,3200);assert.equal(sent(),6,'room: both');
+  gs.bufferedAmount=8000;g.voice.look('sent');g.mic.options.onReadable.call(g.mic,3200);assert.equal(sent(),7,'the picture is out: as before');
+});
+
+test('the microphone never copies a whole read (29 Nov 2026, 14:55: «Chunk allocation: 32904 bytes failed» after a one-second pause): pieces made from reads of any size, the rest kept for the next',async()=>{
+  const g=await listening(),sent=()=>g.sent().filter(m=>m.audio).length,before=sent();
+  const sizes=[];const make=g.mic.read.bind(g.mic);
+  g.mic.read=function(...args){const data=make(...args);if(data)sizes.push(data.byteLength);return data;};
+  // 1000 + 5000 + 33000 + 200 + 3000 = 42200 bytes: 13 pieces of 3200, 600 left for the next read.
+  for(const n of [1000,5000,33000,200,3000])g.mic.options.onReadable.call(g.mic,n);
+  assert.deepEqual(sizes,[1000,5000,33000,200,3000]);assert.equal(sent()-before,13);
+  g.mic.options.onReadable.call(g.mic,2600);assert.equal(sent()-before,14,'the 600 left and 2600 more make one');
 });
 
 test('exploration forwards a local identity only while exploring, and can clear it',async()=>{
@@ -753,4 +814,22 @@ test('exploration forwards a local identity only while exploring, and can clear 
   h.voice.explore(false);
   assert.equal(h.voice.person('Ada'),false);
   h.voice.stop();
+});
+test('«chiudi conversazione» ends the call; «ferma» stops everything, then ends the call (owner, 29 Nov 2026)',async()=>{
+  const {callCommand}=await voiceWire();
+  for(const text of ['Ferma','fermati!','Robottino, fermo.','ferma tutto','Stop'])assert.equal(callCommand(text),'stop',text);
+  for(const text of ['Chiudi conversazione','chiudi la conversazione.','Termina la chiamata','riattacca','Ok Robottino, chiudi la chiamata'])assert.equal(callCommand(text),'close',text);
+  for(const text of ['ferma il rover','ferma le ruote','non chiudere la conversazione','chiudi la pinza','chiudi','basta','fermati quando arrivi al muro','mi fermo a cena'])assert.equal(callCommand(text),null,text);
+  for(const [said,kind] of [['Chiudi conversazione','close'],['Ferma','stop']]){
+    const h=await listening();h.calls.length=0;
+    h.receive({type:'user_transcript',user_transcription_event:{user_transcript:said}});
+    assert.deepEqual(h.calls.filter(([n])=>n==='call'||n==='ended'),[['call',kind],['ended','user']],said);assert.equal(h.voice.active,false);
+  }
+});
+test('«esplora»: the service says whether a description of the last picture is coming (29 Nov 2026)',async()=>{
+  const {parseVoiceEvent}=await voiceWire();
+  same(parseVoiceEvent(JSON.stringify({type:'robot.explore',said:true})),{type:'explored',said:true});
+  same(parseVoiceEvent(JSON.stringify({type:'robot.explore',said:'yes'})),{type:'explored',said:false});
+  const h=await listening();h.receive({type:'robot.explore',said:true});h.receive({type:'robot.explore',said:false});
+  assert.deepEqual(h.calls.filter(([n])=>n==='explored'),[['explored',true],['explored',false]]);
 });

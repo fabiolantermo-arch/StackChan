@@ -144,6 +144,10 @@ export const k210View=(frame,cam,fov=K210_FOV.m12)=>{
 // - Off unless it is switched on on the robot (preference k210 true, «K210» in the large menu): with nothing plugged
 //   in an open pin would only pick up noise.
 export const K210_PINS=[18,17],K210_PORT=2,K210_SWAP_MS=3000,K210_FRESH_MS=500,K210_LOG_MS=5000,K210_QUIET_LOG_MS=30000;
+// K210_TRUST_MS (29 Nov 2026): a camera that sent a picture this long ago is still there, only late (JavaScript busy, the
+// pictures lost in the chip's 128 bytes): the robot waits for it rather than search with its own camera's detector,
+// which held the robot up to 1.8 s a picture and lost the K210's pictures and the conversation's sound in turn.
+export const K210_TRUST_MS=10000;
 // Serial: the host's embedded:io/serial. now(): ms. log(text): one line on the USB log.
 export function createK210({Serial,now,log,pins=K210_PINS,port=K210_PORT}){
   const scratch=new ArrayBuffer(64),view=new Uint8Array(scratch);
@@ -190,6 +194,8 @@ export function createK210({Serial,now,log,pins=K210_PINS,port=K210_PORT}){
     // The last picture's answer, with a face or without, if it is recent; otherwise nothing. The same object each time:
     // a new picture has another seq.
     frame(){return !closed&&fresh()?last:undefined;},
+    // A picture came within K210_TRUST_MS: the camera is there even if the last one is late.
+    recent(){return !closed&&frameAt!==undefined&&now()-frameAt<K210_TRUST_MS;},
     // The last whole small picture ({id,buffer,width,height}), if it came within K210_IMAGE.freshMs; otherwise nothing.
     // The buffer has K210_IMAGE.head bytes free in front (live-wire.js jpegFrame writes its header there).
     image(){return !closed&&image&&now()-image.at<K210_IMAGE.freshMs?image:undefined;},

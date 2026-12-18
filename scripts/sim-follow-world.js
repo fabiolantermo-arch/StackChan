@@ -16,7 +16,10 @@ export const SIM={roomW:4.5,roomH:3.2,fov:58*Math.PI/180,faceMax:3.0,tofCone:25*
   // The gyroscope in the head (mod.js roverSpin): a reading every gyroMs of how fast the body really turns. false:
   // none, the turns are reckoned by the clock. turnSightRate: the camera finds a face while the body turns no faster
   // than this (radians a second); how much blur the real detector stands is not known.
-  gyro:true,gyroMs:100,turnSightRate:60*Math.PI/180};
+  gyro:true,gyroMs:100,turnSightRate:60*Math.PI/180,
+  // The distance sensor is on the head (owner, 23 Nov 2026: «i sensori per adesso sono tutti sulla testa»): it looks
+  // where the head looks. false: on the front of the body, as this world had it until 28 Nov 2026.
+  tofOnHead:true};
 const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
 // RoverFollow, FOLLOW: the robot's own (rover-follow.js). sim: other assumptions. Gives the world: step() moves it
 // on by one robot cycle and says what happened.
@@ -50,8 +53,8 @@ export function createWorld({RoverFollow,FOLLOW,sim=SIM,limits}){
       }
       const sleeping=now-aloneFrom>=S.sleepMs;
       if(sleeping!==asleep){asleep=sleeping;events.push(asleep?'sleep':'wake');if(asleep)robot.yaw=0;}
-      // The VL53L0X looks where the body looks: the person only inside its cone, up to 2 m.
-      const inCone=Math.abs(b)<S.tofCone/2,mm=Math.round(d*1000);
+      // The VL53L0X looks where the head looks (or the body, tofOnHead false): the person only inside its cone, up to 2 m.
+      const inCone=Math.abs(S.tofOnHead?wrap(b-robot.yaw):b)<S.tofCone/2,mm=Math.round(d*1000);
       const distance=inCone&&mm<=2000?{mm,at:now,valid:mm>=30}:{mm:8190,at:now,valid:false};
       // The gyroscope: what the body turns now, read every gyroMs, and not while the head moves (mod.js roverSpin).
       if(S.gyro&&now-spinAt>=S.gyroMs){spinAt=now;spin={rate:move?Math.abs(S.fullTurn*move.z/100):0,at:now};}

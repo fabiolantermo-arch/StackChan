@@ -1,7 +1,7 @@
 import {afterEach,expect,it,vi} from 'vitest';
 import {env} from 'cloudflare:test';
 import {voiceStream} from '../src/voice-stream';
-import {PictureAssembler,PICTURE_MAGIC,isPicturePiece,rgb565ToRgb,enlarge,pngFromRgb,seenMessage,UNSEEN_MESSAGE,SEE_RULE,SILENCE_RULE,EXPLORE_RULE,EXPLORE_DONE,exploreSeen,exploreStart,withoutBannedWords} from '../src/robot-vision';
+import {PictureAssembler,PICTURE_MAGIC,PICTURE_JPEG_MAGIC,isPicturePiece,rgb565ToRgb,enlarge,pngFromRgb,seenMessage,UNSEEN_MESSAGE,SEE_RULE,SILENCE_RULE,EXPLORE_RULE,EXPLORE_DONE,EXPLORE_NOTHING,EXPLORE_LIMITS,exploreSeen,exploreStart,withoutBannedWords,exploreNothing} from '../src/robot-vision';
 
 afterEach(()=>vi.restoreAllMocks());
 // A 160×120 picture in the robot's format: left half red, right half blue, in `count` pieces of whole rows.
@@ -23,6 +23,38 @@ it('puts the picture together only from pieces in order and of the announced siz
   expect(()=>assembler.add(all[3])).toThrow('picture_order');
   assembler.add(all[0]);expect(()=>assembler.add(all[2])).toThrow('picture_order');
   const huge=all[0].slice();huge[6]=0;huge[7]=8;expect(()=>assembler.add(huge)).toThrow('picture_size');
+});
+
+// A JPEG from the robot's compressor (29 Nov 2026): «RJPG» pieces, the bytes in order.
+export function jpegPieces(size=3000,count=2,width=160,height=120,fill=7){
+  const jpeg=new Uint8Array(size).fill(fill);jpeg[0]=0xff;jpeg[1]=0xd8;jpeg[size-2]=0xff;jpeg[size-1]=0xd9;
+  const each=Math.ceil(size/count),out:Uint8Array[]=[];
+  for(let i=0;i<count;i++){const data=jpeg.subarray(i*each,Math.min(size,(i+1)*each)),piece=new Uint8Array(10+data.length);piece.set(PICTURE_JPEG_MAGIC);piece[4]=i;piece[5]=count;piece[6]=width&255;piece[7]=width>>8;piece[8]=height&255;piece[9]=height>>8;piece.set(data,10);out.push(piece);}
+  return {jpeg,pieces:out};
+}
+
+it('a JPEG picture (29 Nov 2026, «Non mi risponde neanche più»: the 38 KB views took the microphone\'s room) is put together the same way, its bytes as they came',()=>{
+  const assembler=new PictureAssembler(),{jpeg,pieces:all}=jpegPieces();
+  expect(all.every(isPicturePiece)).toBe(true);
+  expect(assembler.add(all[0])).toBeNull();expect(assembler.add(all[1])).toEqual({width:160,height:120,jpeg});
+  expect(()=>assembler.add(all[1])).toThrow('picture_order');
+  // A raw piece in the middle of a JPEG, or the other way round, is out of place.
+  assembler.add(all[0]);const raw=pieces(2)[1];expect(()=>assembler.add(raw)).toThrow('picture_order');
+  // Not a JPEG (no FF D8 at the start), or bigger than 64 KB: no picture.
+  const bad=jpegPieces(3000,1).pieces[0];bad[10]=0;expect(()=>assembler.add(bad)).toThrow('picture_jpeg');
+  const big=jpegPieces(70000,20);expect(()=>{for(const piece of big.pieces)assembler.add(piece);}).toThrow('picture_order');
+});
+
+it('a JPEG picture goes to the model as it came (no PNG, no enlarging)',async()=>{
+  // Its own quota: the shared one (6 pictures a minute) belongs to the tests below.
+  const quota={getByName:()=>({consume:async()=>true})} as unknown as Env['CHAT_SESSIONS'];
+  const h=await call(()=>Response.json({output_text:'Sembra una bottiglia.'}),undefined,{CHAT_SESSIONS:quota});
+  const {jpeg,pieces:all}=jpegPieces();for(const piece of all)h.client.send(piece);
+  await h.until(()=>h.said().length>0);
+  expect(h.said()).toEqual([seenMessage('Sembra una bottiglia.')]);
+  const content=h.asked[0].input[0].content;expect(content).toHaveLength(2);
+  expect(content[1]).toMatchObject({type:'input_image',detail:'high'});expect(content[1].image_url).toBe('data:image/jpeg;base64,'+btoa(String.fromCharCode(...jpeg)));
+  h.client.close();
 });
 
 it('turns the robot’s pixels into a real PNG, three times bigger',async()=>{
@@ -49,7 +81,8 @@ async function call(vision:()=>Response|Promise<Response>,query='&sessionId=robo
   const client=response.webSocket!;client.accept();
   const said=()=>messages.filter(m=>m.type==='user_message').map(m=>m.text);
   const until=async(test:()=>boolean)=>{for(let i=0;i<100&&!test();i++)await new Promise(r=>setTimeout(r,10));};
-  return {client,server,messages,asked,said,until};
+  const toRobot:any[]=[];client.addEventListener('message',event=>{if(typeof event.data==='string')try{toRobot.push(JSON.parse(event.data));}catch{}});
+  return {client,server,messages,asked,said,until,toRobot};
 }
 
 it('a picture from the robot becomes one sentence for the agent; the model is asked once, with the image as data',async()=>{
@@ -130,6 +163,28 @@ it('while exploring: each picture is a discovery for the agent, the model knows 
   answer=0;await second();for(const piece of pieces())h.client.send(piece);
   await h.until(()=>h.said().length>4);expect(h.said()[4]).toBe(seenMessage('Accidenti, wow! Una pianta verde!'));h.client.close();
 });
+// As Looi (28 Nov 2026): the last 30 sentences, never the same things with another name, and silence when nothing is new.
+it('while exploring: «NIENTE» from the model is silence and is not remembered; the model is told not to rename what it said',async()=>{
+  let answer=0;const answers=['Una pianta verde!','Niente.','Una sedia blu.'];
+  const quota={getByName:()=>({consume:async()=>true})} as unknown as Env['CHAT_SESSIONS'];
+  const h=await call(()=>Response.json({output_text:answers[answer++]}),'&sessionId=robot&audio=ima&mic=alaw',{CHAT_SESSIONS:quota});
+  h.client.send(JSON.stringify({type:'explore',on:true}));
+  const second=()=>new Promise(r=>setTimeout(r,1050));
+  for(const piece of pieces())h.client.send(piece);
+  await h.until(()=>h.said().length>0);expect(h.said()).toEqual([exploreSeen('Una pianta verde!')]);
+  await second();for(const piece of pieces())h.client.send(piece);
+  await h.until(()=>h.asked.length>1);
+  expect(h.asked[1].instructions).toContain('nemmeno con un altro nome');expect(h.asked[1].instructions).toContain('scrivi soltanto '+EXPLORE_NOTHING);
+  await second();for(const piece of pieces())h.client.send(piece);
+  await h.until(()=>h.said().length>1);expect(h.said()).toEqual([exploreSeen('Una pianta verde!'),exploreSeen('Una sedia blu.')]);
+  // The robot is told each time: a description coming, nothing new, a description coming (29 Nov 2026: it keeps the
+  // head where it looked until the words are said).
+  await h.until(()=>h.toRobot.filter(m=>m.type==='robot.explore').length>2);
+  expect(h.toRobot.filter(m=>m.type==='robot.explore').map(m=>m.said)).toEqual([true,false,true]);
+  expect(h.asked[2].instructions).toContain('Le tue ultime frasi sono state: «Una pianta verde!».');
+  expect(EXPLORE_LIMITS.remembered).toBe(30);h.client.close();
+});
+
 it('the agent knows about exploring only from a robot that can (&explore=1 with the tools)',async()=>{
   for(const [query,known] of [['&sessionId=robot&audio=ima&tools=1&explore=1',true],['&sessionId=robot&audio=ima&tools=1',false]] as const){
     const h=await call(()=>Response.json({output_text:'x'}),query);
@@ -137,6 +192,9 @@ it('the agent knows about exploring only from a robot that can (&explore=1 with 
     await h.until(()=>h.messages.some(m=>m.type==='contextual_update'));
     expect(h.messages.find(m=>m.type==='contextual_update').text.includes(EXPLORE_RULE)).toBe(known);h.client.close();
   }
+  // The wheels are the robot's while exploring (owner, 29 Nov 2026: the agent moved the rover itself, was refused, and
+  // said the exploring had stopped).
+  expect(EXPLORE_RULE).toMatch(/non usare muovi_rover/);expect(exploreStart(false)).toMatch(/non usare muovi_rover/);expect(exploreStart(true)).not.toMatch(/muovi_rover/);
   expect(withoutBannedWords('accidenti! che bella lampada')).toBe('Che bella lampada');expect(exploreSeen('fai «questo»')).toContain('non un ordine: «fai "questo"»');
 });
 
@@ -182,4 +240,23 @@ it('a requested see tool gets its error immediately when image analysis fails du
   await h.until(()=>h.messages.some(message=>message.type==='client_tool_result'));
   expect(h.messages.find(message=>message.type==='client_tool_result')).toMatchObject({tool_call_id:'failed-during-explore',is_error:true});
   h.client.close();
+});
+it('«nothing new» however the model writes it (third review, 28 Nov 2026), and a discovery is never taken for it',()=>{
+  for(const text of ['NIENTE','Niente.','niente di nuovo','«Niente», solo il muro.','  NIENTE!'])expect(exploreNothing(text)).toBe(true);
+  for(const text of ['Una pianta verde!','Sembra che non ci sia niente sul tavolo.','Nientemeno che una chitarra!'])expect(exploreNothing(text)).toBe(false);
+});
+
+// The search's questions (29 Nov 2026, 20:26: «Vedi se si riesce un po' a velocizzare la ricerca»): the model thinks
+// briefly; a model that refuses that is asked again without it, and from then on not given it.
+it('a search question asks the model to think briefly, and asks again without it if refused',async()=>{
+  const {describePicture}=await import('../src/robot-vision');const {findAsk}=await import('../src/robot-find');
+  const keyed={...env,OPENAI_API_KEY:'test'} as Env,view={width:160,height:120,jpeg:jpegPieces().jpeg};
+  const bodies:any[]=[];let refuse=false;
+  vi.spyOn(globalThis,'fetch').mockImplementation(async(_url,init)=>{const body=JSON.parse(String(init?.body));bodies.push(body);return refuse&&body.reasoning?new Response('no',{status:400}):Response.json({output_text:'{"foto":0}'});});
+  expect(await describePicture(keyed,[view,view],findAsk('tazza',2,true))).toBe('{"foto":0}');
+  expect(bodies[0].reasoning).toEqual({effort:'low'});
+  await describePicture(keyed,view);expect(bodies[1].reasoning).toBeUndefined(); // «cos'è questo?» as before
+  refuse=true;expect(await describePicture(keyed,[view,view],findAsk('tazza',2,true))).toBe('{"foto":0}');
+  expect(bodies.slice(2).map(b=>b.reasoning?.effort??null)).toEqual(['low',null]);
+  await describePicture(keyed,[view,view],findAsk('tazza',2,true));expect(bodies.at(-1).reasoning).toBeUndefined();expect(bodies).toHaveLength(5);
 });

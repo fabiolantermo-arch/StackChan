@@ -1,42 +1,47 @@
-import {FACE_STYLES,MOUTH_POSES,SCARED} from 'robottino-portrait-state';
+import * as Portrait from 'robottino-portrait-state';
 import Timer from 'timer';
 import Modules from 'modules';
 import Preference from 'preference';
 import Time from 'time';
 import Resource from 'Resource';
-import {MotionClock,italianSummerTime,ITALY_OFFSET} from 'robottino-clock';
+import * as ClockKit from 'robottino-clock';
 import {TargetTracker} from 'robottino-tracker';
 import {DanceController} from 'robottino-dance';
 import {createExpressiveFace} from 'robottino-face';
-import {parseTrackingPayload,MEDIAPIPE_BLE_SERVICE,MEDIAPIPE_BLE_MESSAGE_TYPE} from 'mediapipe-tracking-message';
-import {LongPress,HeadSensorWatch,GESTURES} from 'robottino-voice-wire';
-import {Reminders,ClockReminders} from 'robottino-reminders';
+import * as Mediapipe from 'mediapipe-tracking-message';
+import * as VoiceWire from 'robottino-voice-wire';
+import * as RemindersKit from 'robottino-reminders';
 // import {createLegoHub} from 'robottino-lego-wire'; // LEGO switched off (14 Nov 2026), see legoOpen below
-import {launchWithNetworks,loadNetworks,saveNetworks} from 'robottino-wifi-switch';
+import * as WifiSwitch from 'robottino-wifi-switch';
 import {HeadLights} from 'robottino-lights';
 import {createK210} from 'robottino-k210';
-import {createRover,GRIP_MOVES} from 'robottino-rover-wire';
+import * as RoverWire from 'robottino-rover-wire';
 import {RoverBody} from 'robottino-rover-body';
-import {RoverFollow,obstacleAhead} from 'robottino-rover-follow';
+import * as RoverFollowKit from 'robottino-rover-follow';
 import {createTof} from 'robottino-tof-wire';
-import {ForcePush,forceSteps,forceMm,WaveWatch,FORCE,FORCE_SOUND,WAVE,forceSoundNow} from 'robottino-force';
-import {ForceFollow,FORCE_FOLLOW} from 'robottino-force-follow';
+import * as StickC from 'robottino-stickc-wire';
+import * as ForceKit from 'robottino-force';
+import * as ForceFollowKit from 'robottino-force-follow';
 import {Explore} from 'robottino-explore';
+import {YawnWatch} from 'robottino-yawn-watch';
+import {IdleLife} from 'robottino-idle-life';
+import {VoiceBefore} from 'robottino-voice-before';
+import {FindRun} from 'robottino-find';
 import {GazeCall} from 'robottino-gaze';
 import {NfcCards} from 'robottino-nfc';
 import {createClimate} from 'robottino-climate-wire';
-import {Presence,createPir} from 'robottino-presence';
-import {VOLUME,volumeAmp,validVolume,HAND_SOUNDS} from 'robottino-live-wire';
-import {MotionSense,HELD_PHRASES,SHAKEN_PHRASES,FALLEN_PHRASES,pickPhrase,HELD_SPEAK_MS,HELD_SPEAK_TILT,HELD_AFTER_FALL_MS,PHRASE_WAIT_MS} from 'robottino-motion-sense';
-import {PHRASE_MOUTHS,PHRASE_MOUTH_MS} from 'robottino-phrase-mouths';
-import {SoundEar,readSound,LOOK_NEED,LOOK_WINDOW_MS} from 'robottino-sound-ear';
+import * as PresenceKit from 'robottino-presence';
+import * as LiveWire from 'robottino-live-wire';
+import * as Sense from 'robottino-motion-sense';
+import * as Mouths from 'robottino-phrase-mouths';
+import * as Ear from 'robottino-sound-ear';
 import {createSdLog} from 'robottino-sd-log';
-import {WAKE_YAWN,WAKE_HELLO,WAKE_FADE_MS,WAKE_YAWN_AT,WAKE_HELLO_GAP_MS,WAKE_LIMIT_MS,YAWN_MOUTH,WAKE_EYES_MS,wakeEyes,wakeBrightness} from 'robottino-wake-up';
-import {toHost,fromMeasurements,parseCalibration,storeCalibration,rawFromHost,rotationFromRaw,reachable,moveTime,safeRotation,narrowRange,servoPositions,HEAD_LIMITS,CalmWait,RETRY_STEP_MS} from 'robottino-calibration';
+import * as WakeUp from 'robottino-wake-up';
+import * as Cal from 'robottino-calibration';
 let running;
 // Runs before the host connects to Wi-Fi: the host's own splash/Settings step runs unchanged,
 // then the visible network (home first, else the iPhone hotspot) goes into its single slot.
-export const onLaunch=Modules.has('app-default-behavior/on-launch')?()=>launchWithNetworks({
+export const onLaunch=Modules.has('app-default-behavior/on-launch')?()=>WifiSwitch.launchWithNetworks({
   hostLaunch:()=>Modules.importNow('app-default-behavior/on-launch').onLaunch(),
   preference:Preference,timer:Timer,
   scan:Modules.has('wifi-scan')?options=>Modules.importNow('wifi-scan').scanWiFiNetworks(options):undefined,
@@ -89,15 +94,45 @@ const K={
   NOBODY_MS:180000,
   LOOK_SEEN_MS:1500,
   LOOK_GONE_MS:3000,
-  ROVER_SPEED:30,
+  FORCE_START:'forza-accensione.bin',FORCE_HUM:'forza-ronzio.bin', // the Force's start and hum while it follows the hand (scripts/make-force-sound.mjs)
+  ROVER_SPEED:30,EXPLORE_SPEED:25,EXPLORE_FORWARD_SPEED:30,BODY_SEARCH:false,COUNTER_TURN:true,
+  // COUNTER_TURN: the head turns against the body at once during a turn (owner, 27–28 Nov 2026: «lo deve fare
+  // immediatamente»), the body's turn measured by the gyroscope less the head's own (rover-follow.js #counterTurned).
+  // EXPLORE_FORWARD_SPEED: forward a little faster than the turns (owner, 29 Nov 2026: «leggermente più veloce. In avanti.
+  // Per girarsi no, va bene così»).
+  // EXPLORE_SPEED: exploring slower (owner, 27 Nov 2026: «va troppo veloce»); 25 is the joystick's least, the lowest
+  // that starts the rover with the robot on it. BODY_SEARCH: the rover turning to look for a lost face; off (owner,
+  // 27 Nov 2026: «togli il fatto che se non mi trovi il rover inizia a girare»): the head looks alone.
   ROVER_CAMERA_MS:250,
   OBSTACLE_SENSOR_SAID:'Rover: il sensore di ostacoli non risponde, non vado avanti.',
   CLIMATE_RETRY_MS:120000,
   TOF_ALONE_RETRY_MS:120000,
-  TOF_RETRY_MS:5000,
+  TOF_RETRY_MS:5000,TOF_CALL_POLL_MS:500,
   // The rover after a failed write (rover-wire.js state 'error'): opened again by itself this often, in a quiet moment
   // (review, 23 Nov 2026: until then it stayed off until a restart or the menu).
-  ROVER_RETRY_MS:5000,
+  ROVER_RETRY_MS:5000,STICKC_READ_MS:30000,STICKC_FRESH_MS:120000,
+  // Exploring, a rover that stopped answering (one failed write, 29 Nov 2026 at 10:18:54: back by itself 5 s later, but
+  // the round had ended at once, «l'esplorazione si è fermata da sola senza motivo»): the round waits for it, still,
+  // this long (two of its tries), then ends as before.
+  EXPLORE_ROVER_WAIT_MS:12000,
+  // «Cerca la tazza» with the rover (owner, 29 Nov 2026: «Come fa a cercarla se non usa il rover?»): the body's half
+  // turn (find.js turnDeg), at the explore's turning speed, measured by the gyroscope in the head (a reading at most
+  // FIND_GYRO_FRESH_MS old; without one, reckoned at FIND_TURN_RATE degrees a second, measured 27 Nov 2026: 16–35° in
+  // 0.33–0.63 s at 25–30 %), stopped FIND_TURN_EARLY_DEG early for what the body turns on after the stop, and never
+  // longer than FIND_TURN_MAX_MS (wheels that slip: the search goes on with what it has, and the turn back is as long).
+  // Since 15:28 the same day the search turns the body a quarter at a time (find.js ring): what it turns on after the
+  // wheels stop is measured too, for FIND_TURN_COAST_MS, so that the views are filed where the body really faces.
+  // Wheels that hum and hardly turn the body (owner, 29 Nov 2026, 20:26: «quando si gira verso di me sento ronzare
+  // molto i motori. Continuano a ronzare per un bel po'»: the turn back, 74° in 9 s at 25 %, the first one 90° in 1.5 s):
+  // the gyroscope turning less than FIND_TURN_SLOW_RATE degrees a second for FIND_TURN_SLOW_MS, the speed goes up by
+  // FIND_TURN_STEP, never beyond FIND_TURN_TOP_SPEED (under rover-wire.js ROVER_LIMITS.maxSpeed, 50). The speed a turn
+  // needed is where the next one the same way starts, for the rest of that search.
+  BODY_STILL_DEG_S:5, // the body taken as still on the gyroscope (wheelsStill, a rover that does not answer)
+  FIND_BACK_SPEED:30,FIND_BACK_SETTLE_MS:300, // the body backing off for a thing too low (find.js FIND.low)
+  FIND_TURN_SPEED:25,FIND_TURN_RATE:55,FIND_GYRO_FRESH_MS:300,FIND_TURN_EARLY_DEG:8,FIND_TURN_MAX_MS:9000,FIND_TURN_COAST_MS:400,
+  // Not in the first FIND_TURN_GRACE_MS of a turn: the body takes that to get going (21:08, the speed went up to 35 % in
+  // the first second of a turn that at 25 % had turned 86° in 1.4 s the time before).
+  FIND_TURN_SLOW_RATE:25,FIND_TURN_SLOW_MS:600,FIND_TURN_STEP:5,FIND_TURN_TOP_SPEED:40,FIND_TURN_GRACE_MS:1000,
   // Forward only with the head (where the distance sensor is) turned at most this much from the front (review, 23 Nov
   // 2026): looking to one side, the sensor does not see what the wheels go into. As rover-follow.js turnYaw.
   FORWARD_YAW:20*Math.PI/180,
@@ -131,8 +166,8 @@ function startRobottino(robot){
   const closeHostDrawer=()=>{hostDrawerOpen=false;try{robot.ui.closeDrawer?.();}catch{}};
   const drawerAction=callback=>(...args)=>{closeHostDrawer();return callback(...args);};
   const voiceLog=[];const voiceDiag=entry=>{if(typeof trace==='function')trace(`[robottino] voice ${entry}\n`);voiceLog.push(entry);if(voiceLog.length>12)voiceLog.shift();try{Preference.set('robottino','voiceDiag',voiceLog.join(' ').slice(-200));}catch{}};
-  const savedStyle=Preference.get("robottino","faceStyle");if(savedStyle!=="portrait"&&Object.hasOwn(FACE_STYLES,savedStyle??""))face.behavior.setStyle(face,savedStyle);
-  const clock=new MotionClock(()=>Time.ticks,(a,b)=>Time.delta(a,b));
+  const savedStyle=Preference.get("robottino","faceStyle");if(savedStyle!=="portrait"&&Object.hasOwn(Portrait.FACE_STYLES,savedStyle??""))face.behavior.setStyle(face,savedStyle);
+  const clock=new ClockKit.MotionClock(()=>Time.ticks,(a,b)=>Time.delta(a,b));
   // The log on the microSD card (sd-log.js; owner, 14 Nov 2026: «usala per i registri senza cavo»). Every line the
   // robot writes with `trace`, the host's own too, also goes to the card; at each start the end of the run before is
   // shown on the USB log. `trace` is a global of the host: it is replaced by one that does both, and put back when
@@ -159,11 +194,11 @@ function startRobottino(robot){
   // amplifier now follows the level chosen in the iPhone's Robot tab, 1…10 (live-wire.js VOLUME), saved on the robot;
   // with nothing saved yet, 9 (246), a little lower. Never above 252.
   try{if(robot.audio&&robot.audio.volume!==1)robot.audio.volume=1;}catch(error){if(typeof trace==='function')trace(`[robottino] volume: ${error}\n`);}
-  const savedVolume=(()=>{try{const level=Preference.get('robottino','volume');return validVolume(level)?level:VOLUME.default;}catch{return VOLUME.default;}})();
+  const savedVolume=(()=>{try{const level=Preference.get('robottino','volume');return LiveWire.validVolume(level)?level:LiveWire.VOLUME.default;}catch{return LiveWire.VOLUME.default;}})();
   // true only if the amplifier took the level (and, when asked, the level is saved for the next start).
   const setVolume=(level,save)=>{
-    if(!validVolume(level)||!globalThis.amp)return false;
-    try{const value=volumeAmp(level);if(globalThis.amp.volume!==value)globalThis.amp.volume=value;if(typeof trace==='function')trace(`[robottino] amplifier ${globalThis.amp.volume} (level ${level})\n`);}
+    if(!LiveWire.validVolume(level)||!globalThis.amp)return false;
+    try{const value=LiveWire.volumeAmp(level);if(globalThis.amp.volume!==value)globalThis.amp.volume=value;if(typeof trace==='function')trace(`[robottino] amplifier ${globalThis.amp.volume} (level ${level})\n`);}
     catch(error){if(typeof trace==='function')trace(`[robottino] amplifier: ${error}\n`);return false;}
     if(save)try{Preference.set('robottino','volume',level);}catch{return false;}
     return true;
@@ -171,8 +206,8 @@ function startRobottino(robot){
   setVolume(savedVolume,false);
   const applyItalianTime=()=>{
     const utc=Date.now();if(!(utc>Date.UTC(2025,0,1)))return;
-    const dst=italianSummerTime(utc)?3600:0;
-    if(Time.timezone!==ITALY_OFFSET)Time.timezone=ITALY_OFFSET;if(Time.dst!==dst)Time.dst=dst;
+    const dst=ClockKit.italianSummerTime(utc)?3600:0;
+    if(Time.timezone!==ClockKit.ITALY_OFFSET)Time.timezone=ClockKit.ITALY_OFFSET;if(Time.dst!==dst)Time.dst=dst;
     try{if(Preference.get('time','timezone')!=='paris')Preference.set('time','timezone','paris');}catch{}
   };
   let timeCheckedAt,clockCheckedAt,callDotOn=false;
@@ -189,7 +224,7 @@ function startRobottino(robot){
   // stops, or the host's own limits until the head has been measured. «Calibrazione fatta» now means
   // measured: the switch left on from before the measurements existed is turned off once.
   // A calibration saved before version 2 (checked only up to 46° and 30°) is not used: the owner measures again.
-  let headCal=parseCalibration(Preference.get('robottino','headCal')),calibrating,autoArmAt,autoArmTries=0;
+  let headCal=Cal.parseCalibration(Preference.get('robottino','headCal')),calibrating,autoArmAt,autoArmTries=0;
   const staleCal=!headCal&&typeof Preference.get('robottino','headCal')==='string';
   if(!headCal&&Preference.get('robottino','calibrated')===true){try{Preference.set('robottino','calibrated',false);}catch{}}
   // The robot's safety limits first (90° sideways, 0…85° up, never down), then the measured range. One speed for
@@ -270,21 +305,21 @@ function startRobottino(robot){
   // Runs now, not one promise turn later (same reason): the command leaves for the servos in the same turn of the loop.
   const soon=run=>{try{return Promise.resolve(run());}catch(error){return Promise.reject(error);}};
   const calmRetry=()=>new Promise(resolve=>{
-    const wait=new CalmWait(clock.now());
-    const step=()=>{if(closed||wait.step(clock.now(),headQuiet()))resolve(wait);else Timer.set(step,RETRY_STEP_MS);};
-    Timer.set(step,RETRY_STEP_MS);
+    const wait=new Cal.CalmWait(clock.now());
+    const step=()=>{if(closed||wait.step(clock.now(),headQuiet()))resolve(wait);else Timer.set(step,Cal.RETRY_STEP_MS);};
+    Timer.set(step,Cal.RETRY_STEP_MS);
   });
   // onConfirmed (optional): called once, at the moment the servos confirm this pose.
   // speed (optional, rad/s): a gentler move than the one head speed, for the moves the robot makes by itself.
   const setHeadPose=(rotation,minimum,onConfirmed,speed)=>{
-    const cal=calibrating?.trial??headCal,target=reachable(rotation,cal),now=clock.now(),from=headNow(now);
-    const duration=Math.max(moveTime(from,target,minimum),speed>0?Math.hypot(target.y-from.y,target.p-from.p)/speed:0);
+    const cal=calibrating?.trial??headCal,target=Cal.reachable(rotation,cal),now=clock.now(),from=headNow(now);
+    const duration=Math.max(Cal.moveTime(from,target,minimum),speed>0?Math.hypot(target.y-from.y,target.p-from.p)/speed:0);
     if(!Number.isFinite(duration))throw Error('invalid_pose');
     // arrive: when the head is taken to be there for the camera and the head sensor. The servos are asked for the
     // move in `duration` (calibration.js HEAD_SPEED, 6 rad/s since 13 Nov 2026), but what they do with the head on
     // them has not been measured: the wait is still reckoned at ARRIVE_SPEED, as when that was the one speed.
     const move={from,to:target,start:now,duration,arrive:Math.max(duration,Math.hypot(target.y-from.y,target.p-from.p)/K.ARRIVE_SPEED)};headMove=move;
-    const pose={rotation:toHost(safeRotation(rotation),cal)},revision=motionRevision,armed=tracker.enabled;
+    const pose={rotation:Cal.toHost(Cal.safeRotation(rotation),cal)},revision=motionRevision,armed=tracker.enabled;
     // TEMPORARY diagnostics (10 Nov 2026, «Movimento non confermato» with nothing lost): when the command really
     // left for the host (h, after the request) and, for a pose confirmed in 250 ms or more, how long the host took.
     const send=()=>{
@@ -382,7 +417,7 @@ function startRobottino(robot){
   //   a robot being turned over says only the call for help; a phrase that finds the speaker busy waits for it.
   const imu=robot.input?.imu;let sense,carried=false,posedSince,motionFace=false,imuShownAt=0;
   const imuSeen={tilt:0,off:0,turn:0,movingOff:0,movingTurn:0}; // TEMPORARY: the largest readings since the last log line
-  try{if(imu&&typeof imu.start==='function'&&'sample' in imu){imu.start();sense=new MotionSense();}}catch{sense=undefined;}
+  try{if(imu&&typeof imu.start==='function'&&'sample' in imu){imu.start();sense=new Sense.MotionSense();}}catch{sense=undefined;}
    // the motors have held the head for this long: it is where the robot thinks
   let lastPhrase,phraseWaiting,speaking;
   // The mouth while a recorded phrase is said: the recording's own loudness, step by step (phrase-mouths.js), from
@@ -391,31 +426,31 @@ function startRobottino(robot){
   
   const mouthStep=()=>{
     const said=speaking;if(!said)return;
-    const now=clock.now(),step=Math.floor((now-said.from)/PHRASE_MOUTH_MS);
+    const now=clock.now(),step=Math.floor((now-said.from)/Mouths.PHRASE_MOUTH_MS);
     if(closed||voice?.active||!(step<said.track.length)){
       speaking=undefined;try{robot.face.setMouthOpen(0);}catch{}
       if(!closed&&!voice?.active)said.after?.(now);
       return;
     }
-    const open=step<0?0:MOUTH_POSES[said.track.charCodeAt(step)-48]??0;
+    const open=step<0?0:Portrait.MOUTH_POSES[said.track.charCodeAt(step)-48]??0;
     if(open!==said.open){said.open=open;try{robot.face.setMouthOpen(open);}catch{}}
   };
-  const mouthTimer=()=>{try{mouthStep();}catch{}if(speaking&&!closed)Timer.set(mouthTimer,PHRASE_MOUTH_MS);};
+  const mouthTimer=()=>{try{mouthStep();}catch{}if(speaking&&!closed)Timer.set(mouthTimer,Mouths.PHRASE_MOUTH_MS);};
   // after (optional): called when the phrase is over.
   const sayPhrase=(list,after)=>{
-    const phrase=pickPhrase(list,lastPhrase);lastPhrase=phrase;
+    const phrase=Sense.pickPhrase(list,lastPhrase);lastPhrase=phrase;
     if(playSound(phrase[0])!==true)return;
-    const track=PHRASE_MOUTHS[phrase[0]];
+    const track=Mouths.PHRASE_MOUTHS[phrase[0]];
     if(!track){after?.(clock.now());return;}
     const idle=!speaking;speaking={track,after,open:0,from:clock.now()+K.PHRASE_START_MS};
-    if(idle)Timer.set(mouthTimer,PHRASE_MOUTH_MS);
+    if(idle)Timer.set(mouthTimer,Mouths.PHRASE_MOUTH_MS);
   };
   // One phrase waits at a time, and the more urgent one stays: the call for help of a fall (3) over the phrase for a
   // shake (2) over the one for being lifted (1). Without this a robot being shaken lost its phrase every time its
   // state changed on the way (lifted, then shaken while «dove mi porti?» was still being said).
   const phraseLater=(list,delay,rank)=>{
     if(phraseWaiting&&phraseWaiting.rank>rank)return;
-    const now=clock.now();phraseWaiting={list,rank,held:rank===1,at:now+delay,until:now+delay+PHRASE_WAIT_MS};
+    const now=clock.now();phraseWaiting={list,rank,held:rank===1,at:now+delay,until:now+delay+Sense.PHRASE_WAIT_MS};
   };
   const motionEvent=event=>{
     if(typeof trace==='function')trace(`[robottino] motion ${event}\n`);
@@ -424,15 +459,15 @@ function startRobottino(robot){
       carried=true;
       if(quiet){phraseWaiting=undefined;return;}
       // Turned over or lying down: the scared face (owner, 14 Nov 2026), the sad one for a face that has no scared picture.
-      if(event==='fallen'){robot.face.setEmotion(SCARED);motionFace=true;faceHoldUntil=Infinity;phraseLater(FALLEN_PHRASES,0,3);}
+      if(event==='fallen'){robot.face.setEmotion(Portrait.SCARED);motionFace=true;faceHoldUntil=Infinity;phraseLater(Sense.FALLEN_PHRASES,0,3);}
       // Picked up after a fall it is on its way to standing: the phrase only if it stays in the hand.
-      else phraseLater(HELD_PHRASES,motionFace?HELD_AFTER_FALL_MS:HELD_SPEAK_MS,1);
+      else phraseLater(Sense.HELD_PHRASES,motionFace?Sense.HELD_AFTER_FALL_MS:Sense.HELD_SPEAK_MS,1);
     }else if(event==='down'){
       carried=false;if(phraseWaiting&&phraseWaiting.rank!==2)phraseWaiting=undefined; // standing: a shake just felt is still answered
       if(motionFace){motionFace=false;faceHoldUntil=undefined;if(!quiet)setMood('neutral');}
     }else if(event==='shaken'&&!quiet&&sense.state!=='fallen'){
       // Also right after a fall, once it has been picked up: the sad face gives way to the angry one.
-      motionFace=false;robot.face.setEmotion(1);faceHoldUntil=clock.now()+K.FACE_HOLD_MS;phraseLater(SHAKEN_PHRASES,0,2);
+      motionFace=false;robot.face.setEmotion(1);faceHoldUntil=clock.now()+K.FACE_HOLD_MS;phraseLater(Sense.SHAKEN_PHRASES,0,2);
     }
   };
   // Called from the robot's cycle: says the phrase that is waiting, once its moment has come and the speaker is free.
@@ -440,7 +475,7 @@ function startRobottino(robot){
     mouthStep();
     const waiting=phraseWaiting;if(!waiting||now<waiting.at)return;
     if(now>=waiting.until||voice?.active){phraseWaiting=undefined;return;}
-    if(touchSoundPlaying||(waiting.held&&sense.tilt>=HELD_SPEAK_TILT))return; // the speaker is busy, or it is falling over
+    if(touchSoundPlaying||(waiting.held&&sense.tilt>=Sense.HELD_SPEAK_TILT))return; // the speaker is busy, or it is falling over
     phraseWaiting=undefined;
     if(!waiting.held){sayPhrase(waiting.list);return;}
     // Lifted: the usual face while it speaks (the happy picture has no mouths for talking, as with the spoken
@@ -474,13 +509,17 @@ function startRobottino(robot){
   let earHeardAt,earHeardLag=0,earHeardSide=0,ear,earBest=0,earPieces=0,earHeard,earShownAt=0,earNotBefore=0,asleepSince,soundProbe;const earSound={level:0,quality:0,lag:0};
   try{if(Modules.has('robottino-face-finder')&&Modules.has('embedded:io/audio/in')){const found=Modules.importNow('robottino-face-finder');if(typeof found?.soundSide==='function')soundProbe=found;}}catch{soundProbe=undefined;}
   let earWake=true;try{earWake=Preference.get('robottino','earWake')!==false;}catch{}
-  const earClose=()=>{const microphone=ear;ear=undefined;earMode=undefined;if(microphone)earNotBefore=clock.now()+K.EAR_PAUSE_MS;try{microphone?.close();}catch{}};
+  const earClose=()=>{const microphone=ear;ear=undefined;earMode=undefined;earSound.before=undefined;if(microphone)earNotBefore=clock.now()+K.EAR_PAUSE_MS;try{microphone?.close();}catch{}};
   const earOpen=(look=false)=>{
     const found=Modules.importNow('embedded:io/audio/in'),AudioIn=found?.default??found,probe=soundProbe;
-    earBest=0;earPieces=0;earHeard=look?new SoundEar(LOOK_NEED,LOOK_WINDOW_MS):new SoundEar();
+    earBest=0;earPieces=0;earHeard=look?new Ear.SoundEar(Ear.LOOK_NEED,Ear.LOOK_WINDOW_MS):new Ear.SoundEar();
+    // Looking at someone, the last 1.5 s heard are kept (voice-before.js, «senza ripetere», 28 Nov 2026): a voice that
+    // opens the conversation then reaches the agent too. Only with the host's A-law encoder (the conversation's).
+    let encode;if(look)try{if(Modules.has('ChatAudioIO/Codecs')){const codecs=Modules.importNow('ChatAudioIO/Codecs').Encode;if(typeof codecs?.toAlaw==='function')encode=(from,to)=>codecs.toAlaw(from,to);}}catch{}
+    const before=encode?new VoiceBefore():undefined;earSound.before=before;
     // As every microphone callback (firmware.md): read what is there, no size asked, and no error may leave it.
     const microphone=new AudioIn({sampleRate:16000,channels:2,bitsPerSample:16,onReadable(){
-      try{const data=this.read();if(!data)return;const value=probe.soundSide(data);earPieces++;if((value&65535)>(earBest&65535))earBest=value;}catch{}
+      try{const data=this.read();if(!data)return;const value=probe.soundSide(data);earPieces++;if((value&65535)>(earBest&65535))earBest=value;before?.push(data,encode);}catch{}
     }});
     ear=microphone;earShownAt=clock.now();
     if(microphone.channels!==2||microphone.sampleRate!==16000||microphone.bitsPerSample!==16)throw Error('audio_format');
@@ -517,11 +556,13 @@ function startRobottino(robot){
       if(lookBusy()||!(live.selfSeenMs<K.LOOK_GONE_MS)){earClose();earNotBefore=Math.min(earNotBefore,now+500);return;}
       const value=earBest;earBest=0;
       if(posePending||!headSettled()||rover?.moving||now<roverQuietUntil)return; // the head or the wheels are moving: their own motors
-      if(readSound(value,earSound)){
+      if(Ear.readSound(value,earSound)){
         const {level,lag,quality}=earSound,room=earHeard.room,heard=earHeard.update(level,lag,quality,now);
         if(heard&&live.selfSeenMs<K.LOOK_SEEN_MS){
-          if(typeof trace==='function')trace(`[robottino] look to talk: voice level ${heard.level} room ${Math.round(room)}\n`);
-          earClose();voiceDiag('look');toggleVoice();
+          // What was heard goes with it (voice-before.js): «esplora» said once starts the exploration.
+          const said=earSound.before?.take();
+          if(typeof trace==='function')trace(`[robottino] look to talk: voice level ${heard.level} room ${Math.round(room)} heard ${said?said.reduce((sum,piece)=>sum+piece.length-4,0):0} bytes\n`);
+          earClose();voiceDiag('look');toggleVoice(said);
         }
       }
       if(now-earShownAt>=30000&&typeof trace==='function'){earShownAt=now;trace(`[robottino] ear look pieces ${earPieces} room ${Math.round(earHeard.room)}\n`);}
@@ -537,7 +578,7 @@ function startRobottino(robot){
     }
     if(!asleep||voice?.active||remoteBusy()){earClose();return;} // woken by something else: the microphones close
     const value=earBest;earBest=0;
-    if(readSound(value,earSound)){
+    if(Ear.readSound(value,earSound)){
       const {level,lag,quality}=earSound,room=earHeard.room,heard=earHeard.update(level,lag,quality,now);
       if(heard){
         // A voice: the microphones close first, then the look around starts from that side.
@@ -545,7 +586,7 @@ function startRobottino(robot){
         // to one side at the height the head is at, not upwards as for a lost face.
         const toward=heard.side||heard.guess;
         if(typeof trace==='function')trace(`[robottino] ear voice side ${heard.side} guess ${heard.guess} lag ${heard.lag.toFixed(2)} level ${heard.level} room ${Math.round(room)}\n`);
-        earClose();earHeardAt=now;earHeardLag=heard.lag;earHeardSide=toward;
+        earClose();earHeardAt=now;earHeardLag=heard.lag;earHeardSide=toward;idleLife.activity(now); // a voice also ends the night's sleep
         try{live?.selfWake?.(toward);}catch{}
         // With the rover on, the body turns that way too (rover-body.js), but only for a side heard clearly: the head may
         // look on a guess, the whole body does not (rover check, 15 Nov 2026).
@@ -599,18 +640,38 @@ function startRobottino(robot){
   // del roverc pro di m5»). PREPARED, NEVER TRIED WITH THE REAL ROVER. A Grove cable from the rover to Port A (I2C,
   // G2/G1). Off unless switched on (preference rover, «Rover» in the large menu): on means the robot looks for it once,
   // and keeps it only if it answers. Every move is stopped by the robot itself (ROVER_LIMITS).
-  let rover;
-  const roverOpen=()=>{
+  // roverSeek: switched on («Rover: sì», or saved so) but not answering: when to look for it again (owner, 26 Nov 2026:
+  // the rover switched on after the robot was found only by touching «Rover» in the menu again).
+  let rover,roverSeek;
+  // The StickC on the rover tells its battery (stickc-wire.js; owner, 29 Nov 2026: «Si continua a spegnere lo stick C.
+  // C'è modo di leggere la percentuale batteria dello stick C e mostrarla nell'app?»): read every STICKC_READ_MS with
+  // the wheels still, on the log and to the iPhone when it changes (percent, charging, power from outside).
+  let stickc,stickcReadAt=-Infinity,stickcLast,stickcShown;
+  const stickcTurn=now=>{
+    try{
+      if(!stickc){const found=Modules.importNow('embedded:io/i2c');stickc=StickC.createStickC({I2C:found?.default??found,pins:RoverWire.ROVER_PINS,hz:RoverWire.ROVER_HZ});}
+      const reading=stickc.read();if(!reading)return;
+      const status=StickC.stickcStatus(reading);stickcLast={...status,at:now};
+      const key=`${status.pct}|${status.charging}|${status.powered}`;if(key===stickcShown)return;stickcShown=key;
+      if(typeof trace==='function')trace(`[robottino] stickc ${status.v} V ${status.pct}%${status.charging?' charging':''}${status.powered?' powered':' on its battery'}, vbus ${reading.vbusMv} mV (rover or usb), acin ${reading.acinMv} mV, in ${reading.chargeMa} mA, out ${reading.dischargeMa} mA${reading.exten?', 5 V out':''}\n`);
+      live?.hello?.();
+    }catch{}
+  };
+  const stickcNow=()=>stickcLast&&clock.now()-stickcLast.at<=K.STICKC_FRESH_MS?{v:stickcLast.v,pct:stickcLast.pct,charging:stickcLast.charging,powered:stickcLast.powered}:undefined;
+  const roverOpen=(quiet=false)=>{
     if(rover||closed)return false;
     if(!Modules.has('embedded:io/i2c')){say('Rover: I2C non disponibile in questo host.');return false;}
     try{
       const found=Modules.importNow('embedded:io/i2c');
-      const line=createRover({I2C:found?.default??found,allowForward:()=>roverForwardReady(),timer:{set:(fn,ms)=>Timer.set(fn,ms),clear:id=>Timer.clear(id)},log:text=>{if(typeof trace==='function')trace(text);}});
-      if(!line.open()){line.close();say('Rover: non risponde sulla porta A. Controlla il cavo e che sia acceso.');return false;}
-      rover=line;return true;
-    }catch(error){if(typeof trace==='function')trace(`[robottino] rover failed ${String(error?.message??error).slice(0,60)}\n`);say('Rover: I2C non disponibile.');return false;}
+      const line=RoverWire.createRover({I2C:found?.default??found,kick:RoverWire.KICK,allowForward:()=>roverForwardReady(),timer:{set:(fn,ms)=>Timer.set(fn,ms),clear:id=>Timer.clear(id)},log:text=>{if(typeof trace==='function')trace(text);}});
+      if(!line.open()){line.close();
+        // The first time it does not answer: who does, on the USB log (once per start; a diagnosis, 26 Nov 2026).
+        if(!roverOpen.scanned){roverOpen.scanned=true;try{const answers=RoverWire.scanBus({I2C:found?.default??found});if(typeof trace==='function')trace(`[robottino] port A answers: ${answers.map(a=>'0x'+a.toString(16)).join(' ')||'nobody'}\n`);}catch{}}
+        if(!quiet)say('Rover: non risponde sulla porta A. Controlla il cavo e che sia acceso: lo cerco ogni 5 secondi.');roverSeek??=clock.now()+K.ROVER_RETRY_MS;return false;}
+      rover=line;roverSeek=undefined;return true;
+    }catch(error){if(typeof trace==='function')trace(`[robottino] rover failed ${String(error?.message??error).slice(0,60)}\n`);if(!quiet)say('Rover: I2C non disponibile.');return false;}
   };
-  const roverClose=()=>{const line=rover;rover=undefined;try{line?.close();}catch{}roverFollowing=false;tofClose();tofWas=false;tofLost=false;};
+  const roverClose=()=>{const line=rover;rover=undefined;roverSeek=undefined;try{line?.close();}catch{}try{stickc?.close();}catch{}stickc=undefined;roverFollowing=false;tofClose();tofWas=false;tofLost=false;};
   // What the body does by itself (rover-body.js: 1 toward a voice, 2 after a face, 5 stop when lifted) and the moves
   // asked by the voice (agent tool muovi_rover) or the iPhone (Live): all at ROVER_SPEED, all stopped by the robot.
   // While the wheels turn and for half a second after, the microphones' look-to-talk does not listen (their noise).
@@ -632,13 +693,19 @@ function startRobottino(robot){
   // 317°/s) or without the sensor: rover-follow.js then reckons by the clock. `at` is when this reading was first
   // seen (the host takes one every 100 ms).
   let spinSeen,spinAt=0;
-  const roverSpin=now=>{
-    if(!imu||posePending||headMoving())return;
+  // The turn about the vertical, signed (radians a second; + anticlockwise seen from above, rover-follow.js #gyroSign),
+  // read even with the head moving: the head turning against the body needs it (rover-follow.js #counterTurned).
+  const roverGyro=now=>{
+    if(!imu)return;
     let reading;try{reading=imu.sample;}catch{return;}
     const a=reading?.accelerometer,g=reading?.gyroscope;if(!a||!g)return;
     const key=`${g.x},${g.y},${g.z},${a.x}`;if(key!==spinSeen){spinSeen=key;spinAt=now;}
-    const pull=Math.hypot(a.x,a.y,a.z),rate=Math.abs(g.x*a.x+g.y*a.y+g.z*a.z)/pull*Math.PI/180;
+    const pull=Math.hypot(a.x,a.y,a.z),rate=(g.x*a.x+g.y*a.y+g.z*a.z)/pull*Math.PI/180;
     return pull>0&&Number.isFinite(rate)?{rate,at:spinAt}:undefined;
+  };
+  const roverSpin=now=>{
+    if(posePending||headMoving())return;
+    const read=roverGyro(now);return read?{rate:Math.abs(read.rate),at:read.at}:undefined;
   };
   
   const roverUnsafe=()=>!!sense&&sense.state!=='down';
@@ -653,24 +720,29 @@ function startRobottino(robot){
     if((explore.walk.active?!level:Math.abs(pose.y)>K.FORWARD_YAW)||posePending||!headSettled()){headMove.frontAt=undefined;return false;}
     headMove.frontAt??=now;
     // A distance taken while the head was moving (or, exploring, tilted) cannot authorise forward travel.
-    if(tofWas){const last=tof?.last;return tof?.state==='ready'&&last&&last.at>=headMove.frontAt&&now-last.at<=300;}
+    if(tofWas){
+      // Read now when the last reading is too old for it (the sensor is read less often in a conversation: roverTurn).
+      if(tof?.state==='ready'&&(!tof.last||tof.last.at<headMove.frontAt||now-tof.last.at>300)){tofPolledAt=now;try{tofReading(tof.poll(),now);}catch{}}
+      const last=tof?.last;return tof?.state==='ready'&&last&&last.at>=headMove.frontAt&&now-last.at<=300;
+    }
     return true;
   };
-  const roverMove=(move,ms)=>{
+  // speed: the iPhone joystick's (27 Nov 2026), a whole %; rover-wire.js keeps it within ROVER_LIMITS.maxSpeed.
+  const roverMove=(move,ms,speed=K.ROVER_SPEED)=>{
     // A stop still owed to the rover (rover-wire.js, 17 Nov 2026) is tried whatever the state.
     if(move==='stop'&&(rover?.unstopped||rover?.state==='error'))return rover.stop()?'ok':'rover_error';
     if(!rover||rover.state!=='ready')return 'no_rover';
     if(move==='stop')return rover.stop()?'ok':'rover_error';
     // The gripper (rover-wire.js GRIP): no wheels turn, so it also works with the robot in a hand.
-    if(Object.hasOwn(GRIP_MOVES,move))return rover.grip(move)?'ok':'rover_error';
+    if(Object.hasOwn(RoverWire.GRIP_MOVES,move))return rover.grip(move)?'ok':'rover_error';
     const now=clock.now();
     if(roverUnsafe()||!roverBody.free(now))return 'lifted';
     // Obstacle sensor (rover-follow.js obstacleAhead): never forward with something right in front. The other moves
     // go where the sensor does not look.
     if(move==='forward'&&tofWas&&tof?.state!=='ready')return 'obstacle_sensor';
     if(move==='forward'&&!roverForwardReady(now))return 'head_not_level';
-    if(move==='forward'&&obstacleAhead(tof?.last,now))return 'obstacle';
-    if(!rover.go(move,K.ROVER_SPEED,ms))return 'rover_error';
+    if(move==='forward'&&RoverFollowKit.obstacleAhead(tof?.last,now))return 'obstacle';
+    if(!rover.go(move,speed,ms))return 'rover_error';
     roverBegan(now,ms);roverFollow.release();
     if(typeof trace==='function')trace(`[robottino] rover ${move} ${ms} ms\n`);
     return 'ok';
@@ -680,7 +752,7 @@ function startRobottino(robot){
   // with the rover, through a Grove hub. Off unless switched on from the iPhone's Robot tab (preference roverFollow);
   // on only with the rover and the sensor both answering. While it is on, the body's own face turns (rover-body.js 2)
   // give way to it; the stop when lifted and the wait after it stay.
-  let tof,tofWas=false,roverFollowing=false;const roverFollow=new RoverFollow(); // tofWas: the sensor has answered since the rover was switched on
+  let tof,tofWas=false,roverFollowing=false,counterFrom;const roverFollow=new RoverFollowKit.RoverFollow(); // counterFrom: the head's yaw when a body turn began (the head turns against it); tofWas: the sensor has answered since the rover was switched on
   const tofOpen=()=>{
     if(tof?.state==='ready')return true;
     if(!Modules.has('embedded:io/i2c'))return false;
@@ -723,7 +795,9 @@ function startRobottino(robot){
   let climate,climateTriedAt=-Infinity,climateSent;
   const climateTurn=now=>{
     if(climate?.state!=='ready'){
-      if(now-climateTriedAt<K.CLIMATE_RETRY_MS||!Modules.has('embedded:io/i2c'))return;climateTriedAt=now;
+      // Not while the wheels turn (29 Nov 2026, 21:08:08: the look for the missing sensor on the same wires came in the
+      // same second as the rover's write that failed, during a search's turn; the rover answered no more after it).
+      if(now-climateTriedAt<K.CLIMATE_RETRY_MS||!Modules.has('embedded:io/i2c')||rover?.moving)return;climateTriedAt=now;
       try{const found=Modules.importNow('embedded:io/i2c');const line=createClimate({I2C:found?.default??found,now:()=>clock.now(),log:text=>{if(typeof trace==='function')trace(text);}});
         if(line.open())climate=line;else{line.close();climate=undefined;}}catch{climate=undefined;}
       return;
@@ -753,7 +827,7 @@ function startRobottino(robot){
     // what it sees moving is the room, not a hand (21 Nov 2026, «come mai fa la faccia spaventata ogni tanto»: the
     // false pushes came with the head turning). Neither the Force nor the wave then, and they start again from fresh.
     // The Force's «Aaah!» waits a moment: not if the robot is being picked up (force.js forceSoundNow).
-    if(forcePush.soundAt!==undefined){const said=forceSoundNow(forcePush.soundAt,now,sense);if(said!=='wait'){forcePush.soundAt=undefined;if(said==='play'&&!voice?.active&&!speaking)playSound(FORCE_SOUND);else if(typeof trace==='function')trace(`[robottino] force sound ${said==='play'?'skipped: busy':'dropped: handled'}\n`);}}
+    if(forcePush.soundAt!==undefined){const said=ForceKit.forceSoundNow(forcePush.soundAt,now,sense);if(said!=='wait'){forcePush.soundAt=undefined;if(said==='play'&&!voice?.active&&!speaking)playSound(ForceKit.FORCE_SOUND);else if(typeof trace==='function')trace(`[robottino] force sound ${said==='play'?'skipped: busy':'dropped: handled'}\n`);}}
     if(explore.walk.active||explore.wanted!==undefined||posePending||!headSettled()||rover?.moving){forcePush.reset();waveWatch.reset();}
     else{const push=forcePush.feed(r,now);
     // Not a hand (23 Nov 2026, owner: «ogni tanto parte il verso… anche se non ho messo la mano»): with the head
@@ -763,15 +837,15 @@ function startRobottino(robot){
     // FORCE.leanMs): leaning in brings the face closer; a hand pushed next to it does not («force push 1108 mm/s to
     // 93 mm ignored: a face in sight», his real Force). A face just come into sight, with nothing to compare, still counts.
     const seenFace=k210?.face();
-    if(seenFace&&Number.isFinite(seenFace.w)){faceSizes.push({at:now,w:seenFace.w});while(faceSizes.length&&now-faceSizes[0].at>FORCE.leanMs)faceSizes.shift();}
-    const leaning=seenFace&&(()=>{const before=faceSizes.find(f=>now-f.at>=FORCE.leanMs/3);return !before||seenFace.w>=before.w*FORCE.leanGrow;})();
+    if(seenFace&&Number.isFinite(seenFace.w)){faceSizes.push({at:now,w:seenFace.w});while(faceSizes.length&&now-faceSizes[0].at>ForceKit.FORCE.leanMs)faceSizes.shift();}
+    const leaning=seenFace&&(()=>{const before=faceSizes.find(f=>now-f.at>=ForceKit.FORCE.leanMs/3);return !before||seenFace.w>=before.w*ForceKit.FORCE.leanGrow;})();
     if(push&&leaning){if(typeof trace==='function')trace(`[robottino] force push ${push.speed} mm/s to ${push.mm} mm ignored: a face in sight, closer\n`);waveWatch.reset();}
     // A hand shown slowly to the iPhone's gestures (force.js FORCE.videoSpeed; push.speed is in mm/s).
-    else if(push&&live?.videoOn&&push.speed<FORCE.videoSpeed*1000){if(typeof trace==='function')trace(`[robottino] force push ${push.speed} mm/s to ${push.mm} mm ignored: a hand shown to the iPhone\n`);waveWatch.reset();}
+    else if(push&&live?.videoOn&&push.speed<ForceKit.FORCE.videoSpeed*1000){if(typeof trace==='function')trace(`[robottino] force push ${push.speed} mm/s to ${push.mm} mm ignored: a hand shown to the iPhone\n`);waveWatch.reset();}
     else if(push){forceRecoil(push,now);waveWatch.reset();}
     // «Saluto» (force.js WaveWatch), only with the head still for WAVE.stillMs: looking around, the head stops 1.6 s at
     // each place, long enough for an edge of something to read like a waving hand (21 Nov 2026: 5 hellos to nobody).
-    else if(now-headMove.start<WAVE.stillMs||sense&&(sense.state!=='down'||now-sense.handledAt<K.HANDLED_MS))waveWatch.reset(); // nor in the hands
+    else if(now-headMove.start<ForceKit.WAVE.stillMs||sense&&(sense.state!=='down'||now-sense.handledAt<K.HANDLED_MS))waveWatch.reset(); // nor in the hands
     else{const wave=waveWatch.feed(r,now);if(wave){if(typeof trace==='function')trace(`[robottino] wave seen by the distance sensor, shaking ${wave.shake} mm, two apart ${wave.lag2} mm: ${waveWatch.last}\n`);waveHello(now);}}}
     const mm=r.valid||r.near?r.mm:0;
     if(tofLogged===undefined||(Math.abs(mm-tofLogged)>=20&&now-tofLoggedAt>=200)){
@@ -784,7 +858,7 @@ function startRobottino(robot){
   // (forceFaceUntil), then the conversation's own face comes back; a reply's gesture under way wins. The head moves
   // as a local gesture, with all its checks (motions on, calibration, iPhone not driving, no phrase being said): when
   // one is refused only the face reacts. Face following waits a moment, or it would turn the head straight back.
-  const forcePush=new ForcePush(),waveWatch=new WaveWatch(),faceSizes=[];let forceFaceUntil;
+  const forcePush=new ForceKit.ForcePush(),waveWatch=new ForceKit.WaveWatch(),faceSizes=[];let forceFaceUntil,forceOn=(()=>{try{return Preference.get('robottino','force')!==false;}catch{return true;}})();
   // A wave, seen by the iPhone in the robot's video or by the distance sensor (owner, 19 Nov 2026: «fai riconoscere il
   // saluto, deve salutare con "ciao eccomi"»): a smile and «Ciao, eccomi!» (the wake-up's recording, only when a sound
   // may be played: in a conversation the smile alone). Asleep, it wakes the robot as a voice does. The same wave from
@@ -794,28 +868,32 @@ function startRobottino(robot){
     if(handGesture?.name==='wave'&&now-handGesture.at<K.HAND_SAME_MS)return true;
     if(asleep)try{live?.selfWake?.(0);}catch{}
     robot.face.setEmotion(3);faceAngry=false;faceHoldUntil=now+K.FACE_HOLD_MS;
-    if(!voice?.active&&!speaking)sayRecorded(WAKE_HELLO,PHRASE_MOUTHS[WAKE_HELLO]);
+    if(!voice?.active&&!speaking)sayRecorded(WakeUp.WAKE_HELLO,Mouths.PHRASE_MOUTHS[WakeUp.WAKE_HELLO]);
     handGesture={name:'wave',at:now};try{face.behavior.setHand?.(face,'wave');}catch{}return true;
   };
   const forceRecoil=(push,now)=>{
-    if(closed||explore.walk.active||explore.wanted!==undefined)return;
+    if(closed||explore.walk.active||explore.wanted!==undefined||seek.run)return;
+    // Switched off from the iPhone (owner, 29 Nov 2026: «In app metti un selettore per abilitare e disabilitare la
+    // forza»; saved, preference `force`): no recoil, no «Aaah!», no following the hand. The open hand still stops the
+    // wheels (the gesture's own stop, below forceRecoil).
+    if(!forceOn){if(typeof trace==='function')trace(`[robottino] force push ${push.speed} mm/s to ${push.mm} mm ignored: the Force is off\n`);return;}
     if(typeof trace==='function')trace(`[robottino] force push ${push.speed} mm/s to ${push.mm} mm, head back ${push.deg} deg\n`);
     if(asleep)try{live?.selfWake?.(0);}catch{}
-    robot.face.setEmotion(SCARED);faceAngry=false;faceHoldUntil=forceFaceUntil=now+2000; // no «La forza!!!» on the screen (owner, 19 Nov 2026: «togli messaggio la forza»)
+    robot.face.setEmotion(Portrait.SCARED);faceAngry=false;faceHoldUntil=forceFaceUntil=now+2000; // no «La forza!!!» on the screen (owner, 19 Nov 2026: «togli messaggio la forza»)
     // With a scared «Aaah!» (owner, 21 Nov 2026), when a sound may be played (never in a conversation, never over another
     // sound). playSound, not sayRecorded: a phrase with a moving mouth would hold the head, and the head must recoil.
     // Not at once since 23 Nov 2026: picked up, the robot read the hands as a push (force.js FORCE_SOUND_WAIT).
     forcePush.soundAt=now;try{face.behavior.setHand?.(face,'palm');}catch{} // the open hand in the corner (owner's «mano-aperta-forza»)
     if(followingFace()){followPausedUntil=Math.max(followPausedUntil,now+2500);tracker.clearTarget();}
     forceFollowStart(push.mm,now); // before the head's gesture: the gesture would hold the rover's own moves
-    gesture(forceSteps(push.deg));
+    gesture(ForceKit.forceSteps(push.deg));
   };
   // With the rover: the Force follows the hand (force-follow.js; owner, 23 Nov 2026: «una volta che si aggancia, deve poi
   // seguire la mia mano… avanti e indietro, destra e sinistra»). Before, 19 Nov 2026, the rover only went back while
   // the hand stayed close, 3 s at most. Every move is short (FORCE_FOLLOW.stepMs) and renewed while it lasts; the rover
   // stops by itself when nothing renews it. The head stays still meanwhile (the sensor turns with it). The iPhone is told
   // (status forceFollow) so that it sends where the hand is across the picture (command hand).
-  const forceFollow=new ForceFollow();
+  const forceFollow=new ForceFollowKit.ForceFollow();
   // The robot's own gestures (remoteDance.quiet: the Force's recoil itself) are not the iPhone driving: with the app
   // connected they used to end the Force at once («not allowed», found in the tests of 23 Nov 2026).
   const forceAllowed=()=>tracker.enabled&&!motionFault&&!calibrating&&!dance.active&&!(remoteActive&&(cameraFollow||clock.now()<remoteHoldUntil||remoteDance&&!remoteDance.quiet))&&!touchMotion;
@@ -826,25 +904,32 @@ function startRobottino(robot){
     try{live?.hello?.();}catch{}
   };
   const forceFollowStart=(mm,now)=>{
-    if(rover?.state!=='ready'||forceFollow.active||!forceAllowed())return;
-    forceFollow.start(mm,now);if(typeof trace==='function')trace(`[robottino] force follow starts at ${mm} mm\n`);
+    // Only with the distance sensor reading: it alone ends the following (a Force from the open hand seen by the camera,
+    // 28 Nov 2026, with no sensor, would never end).
+    if(rover?.state!=='ready'||tof?.state!=='ready'||forceFollow.active||!forceAllowed())return;
+    forceFollow.start(mm,now);forceFollow.hummed=false;if(typeof trace==='function')trace(`[robottino] force follow starts at ${mm} mm\n`);
     try{live?.hello?.();}catch{}
     forceFollowTurn({mm,valid:true},now);
   };
   const forceFollowTurn=(r,now)=>{
     if(!forceFollow.active)return;
+    // As Looi (28 Nov 2026): a start, then a hum again and again while the Force follows the hand, after the «Aaah!»;
+    // never in a conversation nor over another sound (playSound).
     if(closed||rover?.state!=='ready'||!forceAllowed()){forceFollowEnd(now,'not allowed');return;}
     if(roverUnsafe()||!roverBody.free(now)){forceFollowEnd(now,'lifted');return;}
     followPausedUntil=Math.max(followPausedUntil,now+1000);
-    const step=forceFollow.feed(forceMm(r),now);if(!step)return;
-    if(step.end){forceFollowEnd(now,step.end);return;}
+    const step=forceFollow.feed(ForceKit.forceMm(r),now);
+    if(step?.end){forceFollowEnd(now,step.end);return;}
+    // The sound once the Force goes on (code review, 28 Nov 2026: it started also for a Force ending in the same turn).
+    if(!voice?.active&&!speaking&&!touchSoundPlaying&&forcePush.soundAt===undefined){playSound(forceFollow.hummed?K.FORCE_HUM:K.FORCE_START);forceFollow.hummed=true;}
+    if(!step)return;
     // Forward needs a fresh reading with the head still (roverForwardReady): while the head is still coming back from
     // the push, the rover only waits (or slides), it does not let go of the hand.
     if(step.y>0&&!roverForwardReady(now))step.y=0;
     if(!step.x&&!step.y){if(roverMove('stop')!=='ok')forceFollowEnd(now,'rover_error');return;}
-    if(!rover.move({x:step.x,y:step.y},FORCE_FOLLOW.stepMs)){forceFollowEnd(now,'rover_error');return;}
-    roverBegan(now,FORCE_FOLLOW.stepMs,true);roverFollow.release(); // true: the camera keeps looking (the iPhone needs the hand in the picture)
-    roverHoldUntil=Math.max(roverHoldUntil,now+FORCE_FOLLOW.stepMs+1000);
+    if(!rover.move({x:step.x,y:step.y},ForceFollowKit.FORCE_FOLLOW.stepMs)){forceFollowEnd(now,'rover_error');return;}
+    roverBegan(now,ForceFollowKit.FORCE_FOLLOW.stepMs,true);roverFollow.release(); // true: the camera keeps looking (the iPhone needs the hand in the picture)
+    roverHoldUntil=Math.max(roverHoldUntil,now+ForceFollowKit.FORCE_FOLLOW.stepMs+1000);
     if(typeof trace==='function')trace(`[robottino] force follow ${step.y>0?'forward':step.y<0?'back':''}${step.x?(step.x>0?' right':' left'):''} x ${step.x} y ${step.y}\n`);
   };
   // «Esplora» (explore.js; owner, 23 Nov 2026: «esplora la stanza e il robot con il rover deve girare e riconoscere gli
@@ -854,20 +939,114 @@ function startRobottino(robot){
   // dell'esplorazione anche senza il rover. Muovo io il robot, inquadro degli oggetti»). It needs a conversation,
   // which says what each picture shows (src/voice-stream.ts, robot-vision.ts EXPLORE_INSTRUCTIONS): from the iPhone
   // with no conversation going, one is opened first (wanted: when it was asked; up to 15 s for it to be ready).
-  const explore={walk:new Explore(),wanted:undefined,view:undefined,announced:false, // wanted: when it was asked (a clock at 0 is a time too)
+  // «Imitazione»: you yawn, it yawns (owner, 27 Nov 2026, as Looi; yawn-watch.js). The mouth the iPhone measures.
+  const yawnWatch=new YawnWatch();let mirrorSeen=null; // mirrorSeen: the last expression the imitation brought (log only)
+  // «Vita a riposo» as Looi (idle-life.js, owner 28 Nov 2026): silent scenes with nobody using the robot; asleep at night.
+  const idleLife=new IdleLife(clock.now());
+  // «Cerca la tazza» as Looi (find.js, owner 28 Nov 2026: «quando torna per farmi vedere la foto, falla vedere a pieno
+  // schermo»): the agent's tool starts it in a conversation; the head looks view by view, the service's model says where
+  // the thing is, the head goes back to the owner and the photo fills the screen for 8 s (find.js showMs). Face following waits.
+  const seek={run:undefined,photo:undefined,shownBy:undefined,body:undefined, // shownBy: the Live device that put the photo on the screen (it may be made again meanwhile); body: the rover's turn going
+    start(object){
+      if(closed||!voice?.active||typeof voice.find!=='function')return 'closed';
+      if(this.run||explore.walk.active||explore.wanted!==undefined||forceFollow.active||dance.active)return 'busy';
+      if(typeof live?.snapshot!=='function'||typeof live.showPhoto!=='function')return 'camera';
+      if(!tracker.enabled||motionFault)return 'motors_off';
+      const now=clock.now();this.photo=undefined;live.hidePhoto?.();
+      // With the rover ready and on the floor, the body turns a quarter at a time round the room (find.js ring).
+      const turns=rover?.state==='ready'&&!roverUnsafe()&&!remoteDriving();
+      this.body=undefined;this.backing=undefined;this.turnSpeed={};this.run=new FindRun(object,{yaw:headMove.to.y*180/Math.PI,pitch:Math.min(0,headMove.to.p*180/Math.PI)},now,undefined,{turns});
+      if(typeof trace==='function')trace(`[robottino] find start "${object}"${turns?' (with the rover)':''}\n`);return '';
+    },
+    answer(value){
+      const run=this.run;if(!run)return;if(typeof trace==='function')trace(`[robottino] find answer ${value?.error??value?.tile}${Number.isFinite(value?.x)&&Number.isFinite(value?.y)?` at ${value.x.toFixed(2)},${value.y.toFixed(2)}`:''}\n`);
+      const checking=run.confirming&&run.phase==='asked';run.answer(value,clock.now());
+      if(checking&&run.phase!=='asked'&&!run.found)this.photo=undefined; // the check said no (an answer taken, not a late one): its 38 KB copy is not kept
+    },
+    tick(now){
+      const run=this.run;if(!run)return;
+      // The conversation ended, or the motors stopped: back to the owner (the photo, already shown, stays its time).
+      if(!run.showing&&(!voice?.active||!tracker.enabled||motionFault))run.abort();
+      followPausedUntil=Math.max(followPausedUntil,now+1500);
+      if(this.body){this.turnBody(now);return;}
+      if(this.backing!==undefined){if(now<this.backing&&!closed)return;this.backing=undefined;run.backed();}
+      const step=run.step(now,{settled:!posePending&&headSettled()});if(!step)return;
+      if(typeof trace==='function')trace(`[robottino] find ${step.do}${step.do==='look'?` ${Math.round(step.yaw)} ${Math.round(step.pitch)}`:''}\n`);
+      switch(step.do){
+        case 'look':if(tracker.enabled&&!motionFault){tracker.clearTarget();tracker.lookAt(step.yaw*Math.PI/180,step.pitch*Math.PI/180,now);}break;
+        case 'shoot':{
+          // Filed where the head really is (headMove: where it was sent, within the calibration's limits).
+          const pose={yaw:headMove.to.y*180/Math.PI,pitch:headMove.to.p*180/Math.PI},device=live;
+          if(typeof device?.snapshot!=='function'){run.shot(false,now,step.id);break;}
+          voice?.find?.({view:step.id}); // the service files the picture that follows under this id
+          // Taken (find.js taken): the next view begins while the picture still goes.
+          void device.snapshot(piece=>!!voice?.picture?.(piece),step.keep,()=>{if(this.run===run)run.taken(clock.now(),step.id,pose);}).then(ok=>{if(this.run!==run)return;const photo=step.keep?device.takePhoto?.():undefined;if(ok&&photo&&step.id===run.shotId)this.photo=photo;run.shot(ok,clock.now(),step.id,pose);},()=>{if(this.run===run)run.shot(false,clock.now(),step.id);});break;
+        }
+        case 'ask':if(!voice?.find?.({look:true,views:step.views,ids:step.ids,id:step.id}))run.answer({tile:null,id:step.id},now);break;
+        // Backing off (find.js FIND.low): the rover stops by itself after step.ms; the check's photo comes after that.
+        case 'back':{const result=roverMove('back',step.ms,K.FIND_BACK_SPEED);if(result!=='ok'){if(typeof trace==='function')trace(`[robottino] find back refused: ${result}\n`);run.backed();break;}this.backing=now+step.ms+K.FIND_BACK_SETTLE_MS;break;}
+        case 'turn':{const sign=step.degrees>=0?1:-1;this.body={sign,want:Math.abs(step.degrees),turned:0,from:now,at:now,renewAt:-Infinity,going:false,gyro:false,speed:this.turnSpeed?.[sign]??K.FIND_TURN_SPEED,slowFrom:undefined};this.turnBody(now);break;}
+        // Back in front of the owner: the photo over the whole screen while the agent says it. The end goes to the
+        // agent whatever happens to the screen (a Live link being made again: no device to draw with).
+        case 'show':{
+          let shown=false;try{shown=!!this.photo&&live?.showPhoto?.(this.photo,run.caption)===true;}catch{}
+          this.photo=undefined;this.shownBy=shown?live:undefined;voice?.find?.({on:false,found:true,shown});if(typeof trace==='function')trace(`[robottino] find shown ${shown}\n`);break;
+        }
+        case 'end':this.run=undefined;try{(this.shownBy??live)?.hidePhoto?.();}catch{}this.shownBy=undefined;this.photo=undefined;if(!step.found)voice?.find?.({on:false,found:false});break;
+      }
+    },
+    // The body's turn for the search (find.js turned): the wheels a second at a time, renewed every half second (the
+    // rover stops by itself when not renewed), measured by the gyroscope while the head stands still; stopped when
+    // lifted or the rover does not answer (not ok: the search goes back with the angle it did turn).
+    turnBody(now){
+      const b=this.body,run=this.run;
+      // By the clock, what the body turns on after the stop is reckoned as the FIND_TURN_EARLY_DEG it stopped early for.
+      const report=ok=>{this.body=undefined;if(ok&&!b.gyro)b.turned+=K.FIND_TURN_EARLY_DEG;if(typeof trace==='function')trace(`[robottino] find body ${ok?'turned':'stopped'} ${Math.round(b.sign*b.turned)} of ${b.sign*b.want} deg in ${now-b.from} ms at ${b.speed} %${b.gyro?'':', by the clock'}\n`);run?.turned(ok,b.sign*b.turned);};
+      // A turn measured by the gyroscope: after the stop, what the body turns on is added (FIND_TURN_COAST_MS).
+      const end=ok=>{try{roverMove('stop');}catch{}if(ok&&b.gyro&&run&&!closed){b.coast=now;b.going=false;return;}report(ok);};
+      const dt=Math.max(0,Math.min(200,now-b.at));b.at=now;
+      if(b.coast!==undefined){
+        const spin=roverSpin(now);if(spin&&now-spin.at<=K.FIND_GYRO_FRESH_MS)b.turned+=spin.rate*180/Math.PI*dt/1000;
+        if(now-b.coast>=K.FIND_TURN_COAST_MS||!run||closed)report(true);
+        return;
+      }
+      if(!run||closed||rover?.state!=='ready'||roverUnsafe()){end(false);return;}
+      if(b.going){
+        const spin=roverSpin(now),fresh=!!spin&&now-spin.at<=K.FIND_GYRO_FRESH_MS,rate=fresh?spin.rate*180/Math.PI:K.FIND_TURN_RATE;b.turned+=rate*dt/1000;
+        // Hardly turning (K.FIND_TURN_SLOW_RATE): a little faster, renewed now.
+        if(fresh){b.gyro=true;if(rate>=K.FIND_TURN_SLOW_RATE||now-b.from<K.FIND_TURN_GRACE_MS)b.slowFrom=undefined;else if(now-(b.slowFrom??=now)>=K.FIND_TURN_SLOW_MS&&b.speed<K.FIND_TURN_TOP_SPEED){
+          b.speed=Math.min(K.FIND_TURN_TOP_SPEED,b.speed+K.FIND_TURN_STEP);b.slowFrom=undefined;b.renewAt=-Infinity;if(this.turnSpeed)this.turnSpeed[b.sign]=b.speed;
+          if(typeof trace==='function')trace(`[robottino] find body slow, speed ${b.speed}\n`);
+        }}
+      }
+      if(b.turned>=b.want-K.FIND_TURN_EARLY_DEG){end(true);return;}
+      if(now-b.from>=K.FIND_TURN_MAX_MS){end(false);return;}
+      if(now-b.renewAt>=500){const result=roverMove(b.sign>0?'turnLeft':'turnRight',1000,b.speed);if(result!=='ok'){end(false);return;}b.renewAt=now;b.going=true;}
+    },
+  };
+  const explore={walk:new Explore(),wanted:undefined,view:undefined,announced:false,roverLostAt:undefined, // wanted: when it was asked (a clock at 0 is a time too); roverLostAt: since when the rover has not answered
     start(why,now=clock.now()){
       if(closed||explore.walk.active)return explore.walk.active;
+      if(seek.run)return false; // «cerca la tazza» going: its views first
       face.behavior.clearHand?.(face);
       if(!voice?.active||!voiceReady){explore.wanted=now;if(!voice?.active)toggleVoice();return true;}
-      const still=rover?.state!=='ready'||tof?.state!=='ready'||roverUnsafe();
-      explore.wanted=undefined;explore.walk.start(now,still);explore.announced=true;if(typeof trace==='function')trace(`[robottino] explore starts (${why}${still?', still: carried by hand':''})\n`);
+      // With the rover the distance sensor is looked for once more first (owner, 27 Nov 2026: «mi dice mi porti tu in
+      // giro, ma deve usare il rover»: a sensor lost a moment earlier, retried only every 5 s, made the whole round
+      // one by hand). Carried by hand, the screen says why, so the owner can fix it.
+      if(rover?.state==='ready'&&tof?.state!=='ready'&&!rover.moving&&!posePending){tofClose();if(tofOpen())tofLost=false;}
+      // Without the sensor (27 Nov 2026, on the robot: «tof not found» since the start) the rover still explores, but
+      // only turning on the spot: going forward needs the sensor (roverForwardReady), and nothing else sees an edge.
+      const byHand=rover?.state!=='ready'?(rover?'il rover non risponde':'il rover è spento'):roverUnsafe()?'sono sollevato':undefined;
+      const still=byHand!==undefined,spin=!still&&tof?.state!=='ready';
+      if(still)say(`Esploro senza ruote: ${byHand}.`);else if(spin)say('Esploro girando sul posto: il sensore di distanza non risponde.');
+      explore.wanted=undefined;explore.roverLostAt=undefined;explore.walk.start(now,still,spin);explore.announced=true;if(typeof trace==='function')trace(`[robottino] explore starts (${why}${still?`, still: carried by hand, ${byHand}`:spin?', spin: no distance sensor':''})\n`);
       try{voice.explore?.(true,why!=='voice',still);}catch{}
       if(tracker.enabled)try{tracker.lookAt(0,-.17,now);}catch{} // straight ahead, a little up: the room, not the desk
       live?.hello?.();return true;
     },
     end(why,now=clock.now()){
       const was=explore.announced||explore.walk.active||explore.wanted!==undefined;explore.announced=false;explore.wanted=undefined;if(!was)return;
-      const moved=!explore.walk.still;explore.view=undefined;explore.walk.stop();if(moved)try{roverMove('stop');}catch{}roverHoldUntil=Math.max(roverHoldUntil,now+1000);
+      const moved=!explore.walk.still;explore.view=undefined;explore.roverLostAt=undefined;explore.walk.stop();if(moved)try{roverMove('stop');}catch{}roverHoldUntil=Math.max(roverHoldUntil,now+1000);
       try{voice?.explore?.(false,why!=='iphone'&&why!=='voice'&&why!=='conversation ended',false,why);}catch{}
       if(why==='iphone'||why==='voice')try{voice?.stop();}catch{}
       if(typeof trace==='function')trace(`[robottino] explore ends: ${why}\n`);live?.hello?.();
@@ -876,7 +1055,11 @@ function startRobottino(robot){
       if(explore.wanted!==undefined&&!explore.walk.active){if(voice?.active&&voiceReady)explore.start('iphone',now);else if(now-explore.wanted>15000){explore.wanted=undefined;say('Esplora: la conversazione non è partita.');live?.hello?.();}return;}
       if(!explore.walk.active)return;
       if(!voice?.active){explore.end('conversation ended',now);return;}
+      if(!explore.walk.still&&rover?.state==='error'&&!roverUnsafe()){
+        explore.roverLostAt??=now;if(now-explore.roverLostAt<K.EXPLORE_ROVER_WAIT_MS)return;
+      }
       if(!explore.walk.still&&(rover?.state!=='ready'||roverUnsafe())){explore.end(rover?.state!=='ready'?'no rover':'lifted',now);return;}
+      if(explore.roverLostAt!==undefined){if(typeof trace==='function')trace(`[robottino] explore: rover back after ${now-explore.roverLostAt} ms\n`);explore.roverLostAt=undefined;explore.walk.lastMove=undefined;}
       followPausedUntil=Math.max(followPausedUntil,now+1000);
       if(explore.view){
         const view=explore.view;
@@ -888,7 +1071,7 @@ function startRobottino(robot){
           if(roverMove('stop')!=='ok'){explore.end('rover stop failed',now);return;}
           view.started=true;view.startedAt=now;view.token={};pendingPose=view.token;posePending=true;poseConfirmed=false;poseStarted=now;
           tracker.clearTarget();
-          const rotation=reachable({y:0,p:view.pitch,r:0},headCal);
+          const rotation=Cal.reachable({y:view.yaw??0,p:view.pitch,r:0},headCal);
           void soon(()=>{if(closed||explore.view!==view||!explore.walk.active||pendingPose!==view.token||motionFault||!tracker.enabled)return;return setHeadPose(rotation);})
             .then(()=>{if(!closed&&explore.view===view&&explore.walk.active&&pendingPose===view.token){tracker.yaw=rotation.y;tracker.pitch=rotation.p;view.ready=true;}})
             .catch(error=>{if(!closed&&explore.view===view){failMotion('Errore scansione verticale: movimenti bloccati.',error);explore.end('head error');}})
@@ -906,15 +1089,17 @@ function startRobottino(robot){
       if(step.end){explore.end(step.end,now);return;}
       if(step.look){
         if(explore.walk.still)explore.picture();
-        else explore.view={pitch:explore.walk.pitch,at:now,started:false,ready:false};
+        else explore.view={pitch:explore.walk.pitch,yaw:explore.walk.yaw,at:now,started:false,ready:false};
         return;
       }
       if(step.move==='forward'&&!roverForwardReady(now)){
         explore.view={pitch:0,at:now,started:false,ready:false,home:true};return;
       }
-      let result=roverMove(step.move,step.ms);
-      if(result==='obstacle'||result==='obstacle_sensor'){if(typeof trace==='function')trace('[robottino] explore: something in front\n');const away=explore.walk.blocked(now);result=away?roverMove(away.move,away.ms):'ok';}
-      if(result!=='ok')explore.end(result,now);
+      let result=roverMove(step.move,step.ms,step.move==='forward'?K.EXPLORE_FORWARD_SPEED:K.EXPLORE_SPEED);
+      if(result==='obstacle'||result==='obstacle_sensor'){if(typeof trace==='function')trace('[robottino] explore: something in front\n');const away=explore.walk.blocked(now);result=away?roverMove(away.move,away.ms,K.EXPLORE_SPEED):'ok';}
+      // A write that failed leaves the rover in «error»: no move goes until it answers again, and the round waits for
+      // it at the top of the next turn (EXPLORE_ROVER_WAIT_MS) instead of ending now.
+      if(result!=='ok'&&!(result==='rover_error'&&rover?.state==='error'))explore.end(result,now);
     },
     picture(){
       if(!explore.walk.active||typeof live?.snapshot!=='function')return;
@@ -929,10 +1114,10 @@ function startRobottino(robot){
   // Presence sensor (presence.js; owner, 15 Nov 2026: «attivazione se in standby con sensore AS312»): M5Stack's PIR unit
   // on Port B, signal on G8. While the robot sleeps a movement wakes it, as a voice does. Read with the pull-down: with
   // no unit plugged in it reads 0. Off with the preference pir false.
-  let pir;const presence=new Presence();
+  let pir;const presence=new PresenceKit.Presence();
   try{
     if(Preference.get('robottino','pir')!==false&&Modules.has('embedded:io/digital')){
-      const found=Modules.importNow('embedded:io/digital'),line=createPir({Digital:found?.default??found,log:text=>{if(typeof trace==='function')trace(text);}});
+      const found=Modules.importNow('embedded:io/digital'),line=PresenceKit.createPir({Digital:found?.default??found,log:text=>{if(typeof trace==='function')trace(text);}});
       if(line.open())pir=line;
     }
   }catch{pir=undefined;}
@@ -953,7 +1138,9 @@ function startRobottino(robot){
     try{live?.selfWake?.(0);}catch{}
     if(roverFollowing)roverFollow.toward(0); // following with the rover: the body starts looking at once
   };
-  const roverAllowed=()=>tracker.enabled&&!motionFault&&!calibrating&&!dance.active&&!remoteDance&&!remoteDriving()&&!touchMotion;
+  // Not during «cerca la tazza» (find.js): the search is the head's only, and a body turned meanwhile would leave the
+  // owner's pose and the views pointing elsewhere.
+  const roverAllowed=()=>tracker.enabled&&!motionFault&&!calibrating&&!dance.active&&!remoteDance&&!remoteDriving()&&!touchMotion&&!seek.run;
   // The body may go looking for a face it does not see (rover-follow.js search; owner, 15 Nov 2026: «se non mi vede il
   // rover deve girarsi finché non mi vede»): following on, the camera looking, awake (after 30 s with nobody the robot
   // sleeps and the wheels rest with it; a voice wakes both), and not in a conversation (the wheels over the voice).
@@ -961,11 +1148,19 @@ function startRobottino(robot){
   let roverHoldUntil=0;
   const roverMaySearch=()=>clock.now()>=roverHoldUntil&&roverFollowing&&tof?.state==='ready'&&rover?.state==='ready'&&!!live?.selfActive&&!asleep&&!voice?.active&&!wake;
   // For the camera (live-device.js): while the wheels turn the body, and a quarter of a second after, the picture moves.
-  const wheelsStill=()=>(!rover?.moving||roverLook)&&clock.now()>=roverBlurUntil;
+  // A rover that stopped answering keeps its stop owed (rover-wire.js unstopped) and so «moving» for ever: then the
+  // gyroscope says whether the body turns (29 Nov 2026, 21:08: «non trova il bicchiere»: none of ten pictures was taken,
+  // the camera waiting for wheels that were not turning).
+  const wheelsStill=()=>{
+    const now=clock.now();if(now<roverBlurUntil)return false;
+    if(!rover?.moving||roverLook)return true;
+    if(rover.state==='ready')return false;
+    const g=roverGyro(now);return !!g&&now-g.at<=K.FIND_GYRO_FRESH_MS&&Math.abs(g.rate)*180/Math.PI<K.BODY_STILL_DEG_S;
+  };
   // The distance sensor stopped answering while following is on (a read failed: tof-wire.js goes to «error»): said
   // once, the iPhone is told, and the sensor is looked for again every TOF_RETRY_MS, in a quiet moment.
-  let tofLost=false,tofRetryAt=0;
-  let handGesture,sightSaid;
+  let tofLost=false,tofRetryAt=0,tofPolledAt=-Infinity;
+  let handGesture,sightSaid,exploreSight; // exploreSight: what the iPhone last said of the face while exploring (log only)
   const roverTurn=now=>{
     // A failed write left the rover off (rover-wire.js): looked for again now and then. Opening it writes the stop
     // first, and only an answered stop makes it ready: also the best way to stop wheels whose stop is still owed.
@@ -974,8 +1169,14 @@ function startRobottino(robot){
       else if(now>=rover.retryAt&&!posePending&&headQuiet()){rover.retryAt=now+K.ROVER_RETRY_MS;if(rover.open()){rover.errorSaid=false;say('Rover: di nuovo collegato.');live?.hello?.();}}
       return;
     }
-    // The distance sensor is read at every turn while the rover is on (obstacles), not only when following.
-    if(tof?.state==='ready')tofReading(tof.poll(),now);
+    if(now-stickcReadAt>=K.STICKC_READ_MS&&!rover.moving&&!posePending){stickcReadAt=now;stickcTurn(now);}
+    // The distance sensor is read at every turn while the rover is on (obstacles), not only when following. In a
+    // conversation with the wheels still and nothing about to move them, every TOF_CALL_POLL_MS only (29 Nov 2026,
+    // measured on the robot: each reading held it about 20 ms, a fifth of all its time, and the microphone was read
+    // 0.8-1 s late). A move forward still takes a fresh reading first (roverForwardReady); moving, exploring,
+    // searching or following the hand, every turn as before.
+    const sparse=!!voice?.active&&!rover.moving&&!explore.walk.active&&!seek.run&&!forceFollow.active;
+    if(tof?.state==='ready'&&(!sparse||!(now-tofPolledAt<K.TOF_CALL_POLL_MS))){tofPolledAt=now;tofReading(tof.poll(),now);}
     // Not found when the rover was switched on (a loose cable): looked for again now and then, in a quiet moment
     // (code review, 19 Nov 2026: it was never looked for again until a restart).
     else if(!tofWas&&!rover.moving&&!posePending&&now-tofAloneTriedAt>=K.TOF_ALONE_RETRY_MS){tofAloneTriedAt=now;if(tofOpen()){say('Rover: sensore di ostacoli trovato.');live?.hello?.();}}
@@ -993,28 +1194,53 @@ function startRobottino(robot){
     if(rover.advancing&&explore.walk.active&&!roverForwardReady(now)){
       rover.stop();roverHalted(now);roverCut='head_not_level';return;
     }
-    if(rover.advancing&&obstacleAhead(tof?.last,now)){
+    if(rover.advancing&&RoverFollowKit.obstacleAhead(tof?.last,now)){
       const stopped=rover.stop();roverHalted(now);roverCut='obstacle';
       if(typeof trace==='function')trace(`[robottino] rover stopped: obstacle at ${tof.last.mm} mm${stopped?'':' (stop failed)'}\n`);
       say('Rover: ostacolo davanti, mi fermo.');return;
     }
     const action=roverBody.tick(now,{ready:rover.state==='ready',moving:rover.moving,unsafe:roverUnsafe(),
-      allowed:roverAllowed()&&!following&&!forceFollow.active&&!explore.walk.active, // the rover following the hand after a Force push: no turns of its own
+      allowed:roverAllowed()&&!following&&!forceFollow.active&&!explore.walk.active&&!voice?.active, // the rover following the hand after a Force push: no turns of its own; nor in a conversation (below)
       following:!!live?.selfActive&&live.selfSeenMs<500,yaw:tracker.yaw});
     if(action?.stop){const stopped=rover.stop();roverCut='lifted';if(typeof trace==='function')trace(`[robottino] rover stopped: lifted${stopped?'':' (stop failed)'}\n`);return;}
     if(action){if(rover.move({z:action.z},action.ms)){roverBegan(now,action.ms);roverFollow.release();if(typeof trace==='function')trace(`[robottino] rover turn ${action.why} ${action.z>0?'right':'left'} ${action.ms} ms\n`);}return;}
     if(!following||explore.walk.active||now<roverHoldUntil)return; // exploring drives the wheels by itself
+    // Not in a conversation (owner, 29 Nov 2026: «Non mi sente»: while the rover turned after the owner, and the head
+    // against it, the robot fell behind with the microphone and dropped a third of the words). Exploring and «cerca»
+    // drive the wheels by themselves; following starts again when the conversation ends.
+    if(voice?.active)return;
     if(!roverBody.free(now))return;
+    // Where the sensor read the person while the face was in sight (stillThere, below).
+    if(live?.selfActive&&live.selfSeenMs<300&&tof.last?.valid&&now-tof.last.at<=300)roverFollow.seenMm=tof.last.mm;
     const step=roverFollow.tick(now,{ready:rover.state==='ready',moving:rover.moving,unsafe:roverUnsafe(),allowed:roverAllowed(),
-      seenMs:live?.selfActive?live.selfSeenMs:Infinity,yaw:tracker.yaw,distance:tof.last,search:roverMaySearch(),gone:live?.selfSide??0,still:!posePending&&!headMoving(),spin:roverSpin(now)});
+      seenMs:live?.selfActive?live.selfSeenMs:Infinity,yaw:(posePending||headMoving())&&tracker.target?.aim&&Number.isFinite(tracker.target.yaw)?tracker.target.yaw:tracker.yaw,distance:tof.last,search:K.BODY_SEARCH&&roverMaySearch(),gone:live?.selfSide??0,still:!posePending&&!headMoving(),spin:roverSpin(now),gyro:K.COUNTER_TURN?roverGyro(now):undefined,counter:K.COUNTER_TURN,neck:(()=>{
+        // How far the head has really turned against the body so far: from where it was sent from, at ARRIVE_SPEED.
+        const tg=roverFollow.turning;if(!tg||counterFrom===undefined)return;
+        const m=headMove,f=m.arrive>0?Math.min(1,Math.max(0,(now-m.start)/(m.arrive*1000))):1;return tg.way*(counterFrom-(m.from.y+(m.to.y-m.from.y)*f));})()}); // the head on its way: where it was sent (turnEarly); while the head turns against the body the gyroscope in it cannot read the body: by the clock
+    {const note=roverFollow.takeNote?.();if(note&&typeof trace==='function')trace(`[robottino] rover follow ${note}\n`);} // a turn held for the distance sensor
     // The body has turned toward the face: the head turns back by as much (rover-follow.js `head`), so that the face is
     // in the middle of the picture again, and what the camera remembers of where the face was (live-device.js) moves
     // with it. Only where following may move the head now (as the hook `look`).
-    const headBack=by=>{if(by&&!poweringOff()&&followingFace()&&now>=followPausedUntil&&!asleep&&tracker.lookAt(tracker.yaw+by,tracker.pitch,now))live?.selfTurned?.(by);};
+    const headFree=()=>!poweringOff()&&followingFace()&&now>=followPausedUntil&&!asleep;
+    const headBack=by=>{if(by&&headFree()&&tracker.lookAt(tracker.yaw+by,tracker.pitch,now))live?.selfTurned?.(by);};
+    // While the body turns, the head turns the other way by as much (owner, 27 Nov 2026: «quando il rover si gira da una
+    // parte, la testa si gira dalla parte opposta, in modo da compensare»): the face stays where the camera looks.
+    const turning=roverFollow.turning;
+    if(!turning&&!step?.stop)counterFrom=undefined;
+    // A turn lasts 0.2–0.4 s and the head takes one command at a time (each waits for the servos): step by step it
+    // hardly moved (owner, 27 Nov 2026: «la testa non compensa il rover»). So at the turn's start the head is sent at
+    // once to where the whole turn will leave it; at the end it is put where the body really went.
+    if(K.COUNTER_TURN&&turning&&!step?.stop&&counterFrom===undefined){
+      counterFrom=tracker.yaw;
+      const want=counterFrom-turning.way*turning.plan,sent=headFree()&&tracker.lookAt(want,tracker.pitch,now);
+      if(sent){live?.selfTurned?.(want-counterFrom);roverFollow.countered(now);} // what the camera remembers of the face moves with the head
+      if(typeof trace==='function')trace(`[robottino] rover follow counter head ${Math.round(counterFrom*180/Math.PI)}>${Math.round(want*180/Math.PI)} deg ${sent?'sent':'refused'}\n`);
+    }
     if(step?.stop){
-      rover.stop();roverHalted(now);headBack(step.head);
+      rover.stop();roverHalted(now);
+      counterFrom=undefined;headBack(step.head); // after a turn with the head against it: only what the plan missed
       // For the first trial on the real rover: how far a turn really went and in how long gives FOLLOW.turnRate.
-      if(step.why&&typeof trace==='function')trace(step.why==='turned'?`[robottino] rover follow turned ${Math.round(step.turned*180/Math.PI)} deg in ${step.ms} ms ${step.measured?'measured':'reckoned'}\n`:`[robottino] rover follow stopped: ${step.why} ${tof.last?.mm??'-'} mm\n`);
+      if(step.why&&typeof trace==='function')trace(step.why==='turned'?`[robottino] rover follow turned ${Math.round(step.turned*180/Math.PI)} deg in ${step.ms} ms ${step.measured?'measured':'reckoned'}${step.counter?', head against it, then '+Math.round((step.head||0)*180/Math.PI)+' deg':''}${step.flipped?', gyroscope sign turned over':''}\n`:`[robottino] rover follow stopped: ${step.why} ${tof.last?.mm??'-'} mm\n`);
       return;
     }
     if(step&&rover.move({x:step.x,y:step.y,z:step.z},step.ms)){
@@ -1025,9 +1251,9 @@ function startRobottino(robot){
   };
   let arming=false,motionRevision=0,motionFault=false,pendingPose,poseStarted=0,armingStarted=0;
   let remoteDance;
-  const reminders=new Reminders();let alertUntil;
+  const reminders=new RemindersKit.Reminders();let alertUntil;
   // Reminders at a clock time (reminders.js ClockReminders), set by the agent's tool; saved, so a restart keeps them.
-  let clockReminders;try{clockReminders=new ClockReminders(Preference.get('robottino','clockReminders'));}catch{clockReminders=new ClockReminders();}
+  let clockReminders;try{clockReminders=new RemindersKit.ClockReminders(Preference.get('robottino','clockReminders'));}catch{clockReminders=new RemindersKit.ClockReminders();}
   const saveClockReminders=()=>{try{Preference.set('robottino','clockReminders',clockReminders.save());}catch(error){if(typeof trace==='function')trace(`[robottino] reminders not saved: ${error}\n`);}};
   // Spoken face commands (owner, 11 Nov 2026): the face goes back to normal after 5 s.
   let faceHoldUntil,faceAngry=false; // faceAngry: the angry face is on (head lights)
@@ -1061,7 +1287,7 @@ function startRobottino(robot){
   // TEMPORARY diagnostics (11 Nov 2026): why a gesture was refused, on the USB log.
   // A spoken head command (`voice`) also goes while the iPhone is connected (owner, 11 Nov 2026: «Sì, anche nel Live»);
   // every other local gesture still waits for the iPhone to let go.
-  const gestureBlock=(voice=false)=>closed?'closed':poweringOff()?'power':speaking?'phrase':remoteDriving()&&!voice?'remote':!tracker.enabled?'motors_off':motionFault?'fault':posePending?'pose_pending':dance.active?'dance':remoteDance&&!(voice&&remoteDance.quiet&&!remoteDance.voice)?'gesture':touchMotion?'touch':Preference.get('robottino','verified')!==true?'unverified':Preference.get('robottino','calibrated')!==true?'uncalibrated':'';
+  const gestureBlock=(voice=false)=>closed?'closed':poweringOff()?'power':seek.run?'search':speaking?'phrase':remoteDriving()&&!voice?'remote':!tracker.enabled?'motors_off':motionFault?'fault':posePending?'pose_pending':dance.active?'dance':remoteDance&&!(voice&&remoteDance.quiet&&!remoteDance.voice)?'gesture':touchMotion?'touch':Preference.get('robottino','verified')!==true?'unverified':Preference.get('robottino','calibrated')!==true?'uncalibrated':'';
   // Where the head was before a reply's gesture began, while one runs: a spoken command starts from there, not from
   // the middle of a nod.
   const restPose=()=>remoteDance?.quiet&&!remoteDance.voice&&remoteDance.origin?remoteDance.origin:{y:headMove.to.y*180/Math.PI,p:headMove.to.p*180/Math.PI};
@@ -1092,7 +1318,7 @@ function startRobottino(robot){
       const now=clock.now();until??=now+K.VOICE_WAIT_MS;
       if(now<until){voiceRetry={direction,full,until};return true;}
     }
-    if(direction==='shake')return gesture(GESTURES.shake,true);
+    if(direction==='shake')return gesture(VoiceWire.GESTURES.shake,true);
     const base=restPose();
     const target=direction==='center'?{y:0,p:0}:full?{y:direction==='right'?90:direction==='left'?-90:base.y,p:direction==='up'?-85:direction==='down'?0:base.p}:{y:Math.max(-80,Math.min(80,direction==='right'?Math.max(base.y+K.VOICE_TURN,K.VOICE_TURN):direction==='left'?Math.min(base.y-K.VOICE_TURN,-K.VOICE_TURN):base.y)),p:Math.max(-80,Math.min(0,base.p+(direction==='up'?-K.VOICE_TURN:direction==='down'?K.VOICE_TURN:0)))};
     // TEMPORARY diagnostics (11 Nov 2026, «non sente in su»): where the head was asked to go, on the USB log only.
@@ -1106,19 +1332,19 @@ function startRobottino(robot){
   // The white robot's happy frame has an open mouth: in a silent mood it keeps its closed smile (neutral).
   // Angry (emotion 1) comes only from a voice tag of the reply ([angry]: src/robot-tools.ts), for that reply.
   const setMood=expression=>robot.face.setEmotion(expression==='happy'&&face.behavior.getStyle?.()!=='white'?3:expression==='sad'?2:expression==='angry'?1:0);
-  const alert=(text,expression='happy',steps=GESTURES.nod,sound='avviso.bin')=>{
+  const alert=(text,expression='happy',steps=VoiceWire.GESTURES.nod,sound='avviso.bin')=>{
     say(text);setMood(expression);alertUntil=clock.now()+5000;if(sound)playSound(sound);gesture(steps);
   };
   // Claude Code hooks reach the robot as fixed reactions (no free text from the network).
   const reactions={
-    attention:()=>{alert('Claude Code ti chiede un permesso.','neutral',GESTURES.tilt);lightReminder();},
-    done:()=>alert('Claude Code ha finito.','happy',GESTURES.nod),
-    success:()=>alert('Test superati!','happy',GESTURES.nod,'sami-risata.bin'),
-    failure:()=>alert('Qualcosa non va: controlla Claude Code.','sad',GESTURES.shake)
+    attention:()=>{alert('Claude Code ti chiede un permesso.','neutral',VoiceWire.GESTURES.tilt);lightReminder();},
+    done:()=>alert('Claude Code ha finito.','happy',VoiceWire.GESTURES.nod),
+    success:()=>alert('Test superati!','happy',VoiceWire.GESTURES.nod,'sami-risata.bin'),
+    failure:()=>alert('Qualcosa non va: controlla Claude Code.','sad',VoiceWire.GESTURES.shake)
   };
   let touchSoundPlaying=false,touchSoundAt,touchSoundId=0;
   // Long press on the head starts or ends a conversation; a short tap keeps the smile and laugh.
-  let voice;const longPress=new LongPress(900);
+  let voice;const longPress=new VoiceWire.LongPress(900);
   // Nothing that holds JavaScript up for long is going on: the host is not starting or stopping the camera (about a
   // second, live-device.js), no connection is being opened (TLS handshake), the conversation is not starting and has
   // not just changed between microphone and speaker (voice-device.js busy(), 10 Nov 2026). Otherwise no head command
@@ -1135,7 +1361,7 @@ function startRobottino(robot){
   // itself. TEMPORARY diagnostics: every change of the zones on the USB log; the last ones in nvs robottino/touchDiag
   // (seconds since start:zones; S/E stuck start/end, L/T long press/tap of the robot's own reading, h+letter the
   // host's gestures), written at most every 10 s and only after something happened.
-  const headWatch=new HeadSensorWatch(),touchLog=[];let touchLogDirty=false,touchLogSavedAt;
+  const headWatch=new VoiceWire.HeadSensorWatch(),touchLog=[];let touchLogDirty=false,touchLogSavedAt;
   const touchDiag=(entry,save=false)=>{touchLog.push(entry);if(touchLog.length>16)touchLog.shift();if(save)touchLogDirty=true;};
   const saveTouchDiag=now=>{
     if(!touchLogDirty||now-touchLogSavedAt<10000)return;
@@ -1169,11 +1395,13 @@ function startRobottino(robot){
   });
   const toolDone=(command)=>{
     if(closed)return {ok:false,code:'closed'};
+    // «Cerca la tazza» going (find.js): what moves the head or the body, or takes a picture, would spoil its views.
+    if(seek.run&&['head','dance','see','rover'].includes(command.tool))return {ok:false,code:'busy'};
     switch(command.tool){
       case 'head':{
         // Already said by the user: as it went (a move still waiting for its pose is waited for).
         if(spokenAgain('head:'+command.direction))return spoken.result==='ok'?motionDone(5000):{ok:false,code:spoken.result};
-        if(command.direction==='nod'){if(!gesture(GESTURES.nod,true))return {ok:false,code:refusal()};return motionDone(4000);}
+        if(command.direction==='nod'){if(!gesture(VoiceWire.GESTURES.nod,true))return {ok:false,code:refusal()};return motionDone(4000);}
         if(!voiceLook(command.direction,command.full))return {ok:false,code:refusal()};
         return motionDone(5000);
       }
@@ -1182,9 +1410,12 @@ function startRobottino(robot){
         if(remoteDriving()&&command.move!=='stop')return {ok:false,code:'remote'};
         // Already done from the user's own words (voiceHooks.rover): not twice.
         if(spokenAgain('rover:'+command.move))return spoken.result==='ok'?{ok:true}:{ok:false,code:spoken.result};
+        // Exploring with the wheels: they are the walk's (owner, 29 Nov 2026: the agent's own move at the start was
+        // refused as «head_not_level», and it said the exploring had stopped while the robot waited to start).
+        if(explore.walk.active&&!explore.walk.still&&command.move!=='stop'&&!Object.hasOwn(RoverWire.GRIP_MOVES,command.move))return {ok:false,code:'exploring'};
         const result=roverMove(command.move,command.ms);
         if(result!=='ok')return {ok:false,code:result};
-        if(command.move==='stop'||Object.hasOwn(GRIP_MOVES,command.move))return {ok:true};
+        if(command.move==='stop'||Object.hasOwn(RoverWire.GRIP_MOVES,command.move))return {ok:true};
         // Cut short by the robot (an obstacle, lifted): not «done» (code review, 19 Nov 2026).
         return new Promise(resolve=>Timer.set(()=>resolve(!(rover?.state==='ready'&&!rover.moving)?{ok:false,code:'rover_error'}:roverCut==='obstacle'?{ok:false,code:'stopped_obstacle'}:roverCut==='lifted'?{ok:false,code:'lifted'}:{ok:true}),command.ms+150));
       }
@@ -1192,8 +1423,10 @@ function startRobottino(robot){
         if(!spokenAgain('face:'+command.expression))voiceHooks.face(command);
         return {ok:true};
       case 'dance':
-        if(!gesture(GESTURES.dance,true))return {ok:false,code:refusal()};
+        if(!gesture(VoiceWire.GESTURES.dance,true))return {ok:false,code:refusal()};
         return motionDone(8000);
+      // «Cerca la tazza» (find.js): started now, the end comes to the agent as a message.
+      case 'find':{const refused=seek.start(command.object);return refused?{ok:false,code:refused}:{ok:true};}
       case 'see':
         if(spokenAgain('see'))return {ok:true};
         if(typeof live?.snapshot!=='function')return {ok:false,code:'camera'};
@@ -1238,7 +1471,7 @@ function startRobottino(robot){
       // A happy reply does not put on the smiling face (owner, 16 Nov 2026: «è troppo sorridente, ogni volta che parla mi
       // sorride»): with the livelier voice nearly every reply was happy. The smile is only for «sorridi», a thumb up and
       // the other things asked for; angry and sad replies still show their faces, and the gesture still happens.
-      mood(value){if(closed)return;if(faceHoldUntil===undefined)setMood(value.expression==='happy'?'neutral':value.expression);if(value.gesture)gesture(GESTURES[value.gesture]);},
+      mood(value){if(closed)return;if(faceHoldUntil===undefined)setMood(value.expression==='happy'?'neutral':value.expression);if(value.gesture)gesture(VoiceWire.GESTURES[value.gesture]);},
       face(command){
         if(closed)return;
         spokenNow('face:'+command.expression);
@@ -1257,11 +1490,27 @@ function startRobottino(robot){
       roverReady:()=>!closed&&rover?.state==='ready',
       // «Esplora la stanza», «basta esplorare» (explore.js exploreCommand): true when it was taken.
       explore(command){if(closed)return false;if(command==='stop'){const was=explore.walk.active;explore.end('voice');return was;}return explore.start('voice');},
+      // The call opened by «Esplora» (explore.start): the service then leaves the weather out (owner, 29 Nov 2026).
+      exploreWanted:()=>explore.wanted!==undefined,
+      findAnswer(value){seek.answer(value);},
+      // «Ferma» (voice-wire.js callCommand; owner, 29 Nov 2026: «deve fermare tutto, robot e chiamata»): the wheels stop
+      // and wait HAND_STOP_MS, exploring, a dance and the Force end; then voice-device.js ends the call, which ends a
+      // search too (seek). «Chiudi conversazione» ('close'): only the call.
+      call(kind){
+        if(closed||kind!=='stop')return;
+        const now=clock.now();roverHoldUntil=Math.max(roverHoldUntil,now+K.HAND_STOP_MS);
+        try{explore.end('voice',now);}catch{}
+        try{forceFollowEnd(now,'voice stop');}catch{}
+        try{if(dance.active||remoteDance)stopDance();}catch{}
+        try{if((rover?.moving||rover?.unstopped)&&roverMove('stop')!=='ok')say('Rover: non risponde.');}catch{}
+      },
+      // The service about an exploring picture (explore.js heard): a description is coming, or nothing new.
+      explored(said){if(closed)return;if(typeof trace==='function')trace(`[robottino] explore ${said?'description coming':'nothing new'}\n`);explore.walk.heard(said===true,clock.now());},
       rover(command){
         if(closed)return;
         // «Fermati» ends the exploration (and the talk, explore.end); another move of the wheels takes them over.
         if(command.move==='stop')explore.end('voice');
-        else if(!Object.hasOwn(GRIP_MOVES,command.move)&&explore.walk.active&&!explore.walk.still)explore.end('taken');
+        else if(!Object.hasOwn(RoverWire.GRIP_MOVES,command.move)&&explore.walk.active&&!explore.walk.still)explore.end('taken');
         const result=remoteDriving()&&command.move!=='stop'?'remote':roverMove(command.move,command.move==='stop'?0:1000);
         spokenNow('rover:'+command.move,result);
         if(result==='lifted')say('Rover: prima rimettimi giù.');else if(result==='obstacle')say('Rover: ostacolo davanti.');else if(result==='obstacle_sensor')say(K.OBSTACLE_SENSOR_SAID);else if(result!=='ok'&&result!=='remote')say('Rover: non risponde.');
@@ -1269,7 +1518,7 @@ function startRobottino(robot){
       // «Cos'è questo?»: one picture from the robot's camera goes to the server over the conversation (live-device.js
       // snapshot); when it cannot be taken the server is told, and Robottino says it could not see.
       see(){
-        if(closed)return;
+        if(closed||seek.run)return;
         const failed=()=>{try{voice?.look?.('end');voice?.pictureFailed?.();}catch{}};
         if(typeof trace==='function')trace('[robottino] see\n');
         spokenNow('see');
@@ -1329,7 +1578,7 @@ function startRobottino(robot){
       const ima=new Resource('prova-voce-ima.bin'),phrase={length:ima.byteLength,read:(start,end)=>ima.slice(start,end)};
       voiceTesting=true;voiceDiag('duplex');earClose();
       const sample={level:0,quality:0,lag:0};let stats,sampler;
-      const listen=()=>{earOpen();earMode='duplex';stats={room:[],echo:[],phase:'room'};sampler=Timer.repeat(()=>{const value=earBest;earBest=0;if(readSound(value,sample))stats[stats.phase].push(sample.level);},100);};
+      const listen=()=>{earOpen();earMode='duplex';stats={room:[],echo:[],phase:'room'};sampler=Timer.repeat(()=>{const value=earBest;earBest=0;if(Ear.readSound(value,sample))stats[stats.phase].push(sample.level);},100);};
       const stop=()=>{if(sampler!==undefined){Timer.clear(sampler);sampler=undefined;}earClose();};
       const report=round=>{
         const of=list=>list.length?`max ${Math.max(...list)} median ${list.slice().sort((a,b)=>a-b)[list.length>>1]} n ${list.length}`:'none';
@@ -1354,7 +1603,8 @@ function startRobottino(robot){
     if(posePending&&waited<1500){Timer.set(()=>afterPose(run,waited+20),20);return;}
     run();
   };
-  const toggleVoice=()=>{
+  // said: what the microphones heard just before (voice-before.js pieces), when a voice opened the conversation.
+  const toggleVoice=said=>{
     earClose(); // the microphone is the conversation's
     wakeStop('conversation');
     if(closed)return;
@@ -1368,7 +1618,7 @@ function startRobottino(robot){
       // waiting for (at most 1.2 s, the pose watchdog): starting meanwhile made that confirmation look lost.
       afterPose(()=>{
         voiceDiag('start');voiceReady=false;
-        void voice.start().catch(error=>{
+        void voice.start(Array.isArray(said)?said:undefined).catch(error=>{
           const reason=String(error?.message??error);voiceDiag('err:'+reason.slice(0,40));lightError();
           say(reason==='hardware_unverified'?'Conversazione bloccata finché l’hardware non è verificato.':reason==='missing_credential'?'Abbina prima il robot: dal menu scegli «Abbina con l’app».':reason==='audio busy'?'Audio occupato: aspetta la fine del suono o chiudi la chiamata Live, poi riprova.':reason==='audio_unavailable'?'Audio non disponibile in questo firmware.':'Non riesco ad avviare la conversazione. Riprova.');
         });
@@ -1447,23 +1697,23 @@ function startRobottino(robot){
     if(playSound(file)!==true){after?.(clock.now());return;}
     if(!track){after?.(clock.now());return;}
     const idle=!speaking;speaking={track,after,open:0,from:clock.now()+K.PHRASE_START_MS};
-    if(idle)Timer.set(mouthTimer,PHRASE_MOUTH_MS);
+    if(idle)Timer.set(mouthTimer,Mouths.PHRASE_MOUTH_MS);
   };
   const wakeTurn=now=>{
     const w=wake;if(!w||closed)return;
     const elapsed=now-w.at;
-    if(elapsed>=WAKE_LIMIT_MS){wakeStop('too long');return;}
-    if(w.target!==undefined){const light=wakeBrightness(elapsed,w.target);if(light!==w.light){w.light=light;setLight(light);}}
+    if(elapsed>=WakeUp.WAKE_LIMIT_MS){wakeStop('too long');return;}
+    if(w.target!==undefined){const light=WakeUp.wakeBrightness(elapsed,w.target);if(light!==w.light){w.light=light;setLight(light);}}
     // No yawn any more (owner, 15 Nov 2026: «togli sbadiglio»): at the same moment the eyes start opening. The
     // recording (WAKE_YAWN, YAWN_MOUTH in wake-up.js) stays in the MOD; to bring it back:
     // w.phase='yawn';sayRecorded(WAKE_YAWN,YAWN_MOUTH,()=>{if(wake===w){w.phase='eyes';w.eyesAt=clock.now();}});
-    if(w.phase==='dark'&&elapsed>=WAKE_YAWN_AT){w.phase='eyes';w.eyesAt=now;wakeLog(`eyes open, no yawn, light ${w.light}`);}
+    if(w.phase==='dark'&&elapsed>=WakeUp.WAKE_YAWN_AT){w.phase='eyes';w.eyesAt=now;wakeLog(`eyes open, no yawn, light ${w.light}`);}
     if(w.phase==='eyes'){
-      const since=now-w.eyesAt,step=wakeEyes(since);
+      const since=now-w.eyesAt,step=WakeUp.wakeEyes(since);
       if(step!==w.step){w.step=step;try{face.behavior.setWake?.(face,step);}catch(error){wakeLog(`eyes ${step} failed ${error}`);}wakeLog(`eyes ${step??'open'}`);}
-      if(since>=WAKE_EYES_MS){w.phase='pause';w.helloAt=now+WAKE_HELLO_GAP_MS;}
+      if(since>=WakeUp.WAKE_EYES_MS){w.phase='pause';w.helloAt=now+WakeUp.WAKE_HELLO_GAP_MS;}
     }
-    if(w.phase==='pause'&&now>=w.helloAt){w.phase='hello';wakeLog('hello');sayRecorded(WAKE_HELLO,PHRASE_MOUTHS[WAKE_HELLO],()=>{if(wake===w)wakeStop('done');});}
+    if(w.phase==='pause'&&now>=w.helloAt){w.phase='hello';wakeLog('hello');sayRecorded(WakeUp.WAKE_HELLO,Mouths.PHRASE_MOUTHS[WakeUp.WAKE_HELLO],()=>{if(wake===w)wakeStop('done');});}
   };
   // TEMPORARY (first days of waking up, 14 Nov 2026, owner: «si sente l'audio ma non si mostra l'animazione»): each
   // step on the log, with the time from the start.
@@ -1535,16 +1785,43 @@ function startRobottino(robot){
       // false: the wheels' stop was not confirmed by the rover (review of 17 Nov 2026, R1): the iPhone must not be told «fermato».
       stop(emergency){cameraFollow=false;stopDance();explore.end('stop');let wheels=true;try{if(rover?.moving)wheels=rover.stop()===true;}catch{wheels=false;}if(emergency){remoteHold(K.REMOTE_HEAD_MS);followPausedUntil=Math.max(followPausedUntil,clock.now()+K.REMOTE_HEAD_MS);tracker.stop();}else tracker.clearTarget();return wheels;},
       // The iPhone's rover keys (Live): one short move each, the app sends the next while the key is held down.
-      rover(move,ms){if(closed||!remoteActive)return false;if(!Object.hasOwn(GRIP_MOVES,move)){remoteHold(K.REMOTE_ROVER_MS);if(explore.walk.active&&!explore.walk.still||explore.wanted!==undefined)explore.end(move==='stop'?'stop':'taken');}const result=roverMove(move,ms);if(result==='obstacle')say('Rover: ostacolo davanti.');else if(result==='obstacle_sensor')say(K.OBSTACLE_SENSOR_SAID);return result==='ok';},
+      rover(move,ms,speed){if(closed||!remoteActive)return false;if(!Object.hasOwn(RoverWire.GRIP_MOVES,move)){remoteHold(K.REMOTE_ROVER_MS);if(explore.walk.active&&!explore.walk.still||explore.wanted!==undefined)explore.end(move==='stop'?'stop':'taken');}const result=roverMove(move,ms,Number.isInteger(speed)?speed:undefined);if(result==='obstacle')say('Rover: ostacolo davanti.');else if(result==='obstacle_sensor')say(K.OBSTACLE_SENSOR_SAID);return result==='ok';},
       // Hand gestures seen by the iPhone in the robot's video (owner, 15 Nov 2026: «riconosci i gesti»; he chose the
       // four): thumb up a happy face, thumb down a sad one (both for FACE_HOLD_MS, then the usual face); an open hand
       // held still stops the rover and a dance and holds the rover's own moves for HAND_STOP_MS; a wave is answered
       // with «Ciao, eccomi!» (the wake-up's recording, when a sound may be played) and a smile; two fingers start the
       // dance, with all the checks of a spoken «balla». true only when it was done; the same gesture again within
       // HAND_SAME_MS is one gesture.
+      // A face from the iPhone's imitation (live-device.js face): true when the robot's own face is busy and the
+      // imitation must not draw over it. A yawn held is answered with the yawn's recording and its mouth, when a sound
+      // may be played (never in a conversation: playSound refuses, and then the imitation simply goes on).
+      // A laugh (the iPhone's expression, as Looi, 28 Nov 2026: the robot laughs with you, again while you laugh): the
+      // laugh's recording with the happy face. The yawn counts only a mouth the iPhone did not see as something else
+      // (a laugh held wide open is not a yawn).
+      mirrorFace(value){
+        if(closed)return false;
+        idleLife.activity(clock.now());
+        // Each change of the iPhone's expression on the log (29 Nov 2026: nothing said what came, «non fa il suono»).
+        if(value.expression!==mirrorSeen){mirrorSeen=value.expression;if(typeof trace==='function')trace(`[robottino] mirror ${value.expression??'measures'}${voice?.active?' (conversation: no sound)':''}\n`);}
+        // A recording playing (a phrase, the laugh): its face stays.
+        if(speaking||touchSoundPlaying&&clock.now()-touchSoundAt<8000)return true;
+        if(value.expression==='laugh'&&!voice?.active&&playSound(LiveWire.HAND_SOUNDS.thumbsUp)){
+          try{robot.face.setEyeOpen('left',1);robot.face.setEyeOpen('right',1);robot.face.setMouthOpen(0);robot.face.setEmotion(3);}catch{}
+          if(typeof trace==='function')trace('[robottino] mirror laugh\n');return true;
+        }
+        // Out of a conversation only (owner, 29 Nov 2026: the imitation with its sounds «solo quando non è in
+        // conversazione»: the speaker is the call's). The expression's name when the app gives one; the mouth's opening
+        // counted here for an app from before.
+        const yawned=value.expression!==undefined?yawnWatch.named(clock.now(),value.expression):yawnWatch.sample(clock.now(),value.mouth);
+        if(!yawned||voice?.active)return false;
+        try{robot.face.setEmotion(0);robot.face.setEyeOpen('left',.25);robot.face.setEyeOpen('right',.25);}catch{}
+        sayRecorded(WakeUp.WAKE_YAWN,WakeUp.YAWN_MOUTH,()=>{try{robot.face.setEyeOpen('left',1);robot.face.setEyeOpen('right',1);}catch{}});
+        if(typeof trace==='function')trace(`[robottino] mirror yawn ${speaking?'answered':'not played'}\n`);
+        return !!speaking;
+      },
       gesture(name){
         if(closed||!remoteActive||explore.walk.active||explore.wanted!==undefined)return false;
-        const now=clock.now();
+        const now=clock.now();idleLife.activity(now);
         if(handGesture?.name===name&&now-handGesture.at<K.HAND_SAME_MS)return true;
         // The hand that leads the Force (force-follow.js) is no gesture: an open hand held there would stop the rover («Fermo.»).
         if(forceFollow.active){if(typeof trace==='function')trace(`[robottino] hand gesture ${name} ignored: the Force follows the hand\n`);return true;}
@@ -1552,15 +1829,22 @@ function startRobottino(robot){
         switch(name){
           // With the face, its voice (owner, after trying them: «deve anche ridere o fare un verso di tristezza»): the
           // laugh, and «Oh-oh-oh, uffa.» with the mouth moving. Only when a sound may be played (never in a conversation).
-          case 'thumbsUp':robot.face.setEmotion(3);faceAngry=false;faceHoldUntil=now+K.FACE_HOLD_MS;if(!voice?.active&&!speaking)playSound(HAND_SOUNDS.thumbsUp);done=true;break;
-          case 'thumbsDown':robot.face.setEmotion(2);faceAngry=false;faceHoldUntil=now+K.FACE_HOLD_MS;if(!voice?.active&&!speaking)sayRecorded(HAND_SOUNDS.thumbsDown,PHRASE_MOUTHS[HAND_SOUNDS.thumbsDown]);done=true;break;
-          case 'palm':
-            roverHoldUntil=now+K.HAND_STOP_MS;stopDance();
-            // A rover that does not take the stop is not «stopped».
-            done=rover?.state==='ready'||rover?.unstopped?rover.stop():true;
-            say(done?'Fermo.':'Rover: non risponde.');break;
+          case 'thumbsUp':robot.face.setEmotion(3);faceAngry=false;faceHoldUntil=now+K.FACE_HOLD_MS;if(!voice?.active&&!speaking)playSound(LiveWire.HAND_SOUNDS.thumbsUp);done=true;break;
+          case 'thumbsDown':robot.face.setEmotion(2);faceAngry=false;faceHoldUntil=now+K.FACE_HOLD_MS;if(!voice?.active&&!speaking)sayRecorded(LiveWire.HAND_SOUNDS.thumbsDown,Mouths.PHRASE_MOUTHS[LiveWire.HAND_SOUNDS.thumbsDown]);done=true;break;
+          // The open hand is the Force (owner, 28 Nov 2026: «quando la fotocamera K210 vede la mano aperta, sia che si stia
+          // avvicinando che non, che sia ferma», in a conversation or not): the same recoil as a hand pushed toward the
+          // distance sensor, the rover then following the hand. Until then it stopped the rover («Fermo.»).
+          case 'palm':{
+            stopDance();
+            const r=tof?.last,mm=r?.valid&&now-r.at<=1000?r.mm:ForceKit.FORCE.to;
+            forceRecoil({deg:Math.round((ForceKit.FORCE.minDeg+ForceKit.FORCE.maxDeg)/2),speed:0,mm},now);
+            // No Force following the hand (no distance sensor, not allowed): the wheels still stop, as before, and a
+            // rover that does not take the stop is said.
+            if(!forceFollow.active){roverHoldUntil=Math.max(roverHoldUntil,now+K.HAND_STOP_MS);if((rover?.state==='ready'||rover?.unstopped)&&rover.stop()!==true)say('Rover: non risponde.');}
+            done=true;break;
+          }
           case 'wave':done=waveHello(now);break;
-          case 'victory':done=gesture(GESTURES.dance,true);if(!done)say('Ora non posso ballare.');break;
+          case 'victory':done=gesture(VoiceWire.GESTURES.dance,true);if(!done)say('Ora non posso ballare.');break;
         }
         // The small hand in the top left corner: whenever the gesture is taken, also when it cannot be done (owner, 23 Nov
         // 2026: «il gesto di vittoria l'ha riconosciuto, però non appare l'icona e non balla»; the motors were off).
@@ -1579,6 +1863,10 @@ function startRobottino(robot){
         if(closed||!remoteActive)return false;
         const now=clock.now(),key=kind+':'+(text??'');
         if(explore.walk.active && (kind==='person'||kind==='stranger')){
+          // Whether the iPhone knew the face, once per change (owner, 29 Nov 2026: «durante l'esplorazione non mi
+          // riconosce»: nothing on the log said if it had). Never the name.
+          if(exploreSight!==kind&&typeof trace==='function')trace(`[robottino] sight while exploring: ${kind}\n`);
+          exploreSight=kind;
           return voice?.person?.(kind==='person'?text:undefined)===true;
         }
         if(voice?.active||(sightSaid?.key===key&&now-sightSaid.at<K.HAND_SAME_MS))return true;
@@ -1587,12 +1875,12 @@ function startRobottino(robot){
           // Nothing is written on the screen any more (owner, the same evening, after trying it: «togli i messaggi a
           // video tipo "Ciao Ada", "Vedo gli occhiali", "Vedo una tazza"»): the owner gets the smile and the hello,
           // a stranger the smile, a thing nothing on the robot (the iPhone shows what it saw).
-          case 'person':smile();if(!speaking)sayRecorded(WAKE_HELLO,PHRASE_MOUTHS[WAKE_HELLO]);break;
+          case 'person':smile();if(!speaking)sayRecorded(WakeUp.WAKE_HELLO,Mouths.PHRASE_MOUTHS[WakeUp.WAKE_HELLO]);break;
           // A stranger: nothing (owner, the same evening: «ogni tanto ride anche se io non sorrido»; the likeness is
           // too easily wrong to answer it with a smile).
           case 'stranger':break;
           case 'smile':smile();break;
-          case 'serious':gesture(GESTURES.tilt);break;
+          case 'serious':gesture(VoiceWire.GESTURES.tilt);break;
           case 'object':break;
           default:return false;
         }
@@ -1610,16 +1898,24 @@ function startRobottino(robot){
       roverFollow(on){if(closed)return false;return setRoverFollow(on===true);},
       roverReady:()=>!closed&&rover?.state==='ready',
       roverFollowing:()=>!closed&&roverFollowing&&tof?.state==='ready',
+      // The face is lost but the sensor still reads someone within 20 cm of where they were: the head need not search.
+      stillThere:()=>!closed&&roverFollowing&&tof?.state==='ready'&&Number.isFinite(roverFollow.seenMm)&&!!tof.last?.valid&&clock.now()-tof.last.at<=500&&Math.abs(tof.last.mm-roverFollow.seenMm)<=200,
       // «Chiamata con lo sguardo» from the Robot tab (21 Nov 2026), and its state for the iPhone.
       gazeCall(on){if(closed)return false;try{Preference.set('robottino','gazeCall',on===true);}catch{return false;}gaze.set(on);say(on===true?'Chiamata con lo sguardo: accesa.':'Chiamata con lo sguardo: spenta.');live?.hello?.();return true;},
       gazeCalling:()=>!closed&&gaze.on,
+      force(on){if(closed)return false;try{Preference.set('robottino','force',on===true);}catch{return false;}forceOn=on===true;if(!forceOn&&forceFollow.active)forceFollowEnd(clock.now(),'off');say(forceOn?'Forza: accesa.':'Forza: spenta.');live?.hello?.();return true;},
+      forceOn:()=>!closed&&forceOn,
       // The Force following the hand (force-follow.js): the iPhone is told, and says where the hand is across the picture.
       forceFollowing:()=>!closed&&forceFollow.active,
       // «Esplora» from the iPhone's Studio: on or off; the iPhone is told whether it is going (status exploring).
       explore(on){if(closed)return false;if(!on){explore.end('iphone');return true;}return explore.start('iphone');},
+      // «Inizia chiamata» of the iPhone's Robot tab (owner, 29 Nov 2026: «Di fianco al tasto Esplora nella scheda robot,
+      // mettiamo un tasto Inizia chiamata»): as a long touch on the screen; already as asked, nothing to do.
+      talk(on){if(closed||calibrating)return false;if(!!voice?.active===!!on)return true;toggleVoice();return true;},
       exploring:()=>!closed&&(explore.walk.active||explore.wanted!==undefined),
       handAt(x){if(closed||!forceFollow.active)return false;forceFollow.hand(x,clock.now());return true;},
       climate:()=>closed?undefined:climateNow(),
+      stickc:()=>closed?undefined:stickcNow(),
       // «Segui il mio viso»: the robot camera's frames go to the iPhone, which answers where the face is.
       follow(enabled){
         if(!enabled){if(cameraFollow){cameraFollow=false;tracker.clearTarget();}return;}
@@ -1629,13 +1925,17 @@ function startRobottino(robot){
       headPose:()=>({y:tracker.yaw,p:tracker.pitch}),
       // The K210 on the head (k210.js): its last picture's answer, while it sends them; following then takes its faces.
       k210:()=>k210?.frame(),
+      k210Recent:()=>!!k210?.recent?.(),
       k210Image:()=>k210?.image(),
       k210Settled:()=>headSettled(K.K210_SETTLE_MS)&&wheelsStill(),
-      aim(value){return !closed&&!poweringOff()&&followingFace()&&clock.now()>=followPausedUntil&&tracker.enabled&&!motionFault&&tracker.aim(value.x,value.y,value.pose,clock.now(),value.gain);},
+      // Robottino speaking: the head stays where it is (owner, 29 Nov 2026: «la voce va a scatti», «la bocca anche va
+      // a scatti»: following the face while speaking, the speaker waited up to 0.9–1.3 s for the robot, 0.3–0.5 s on 26
+      // Nov with the head still). Listening, it follows again.
+      aim(value){const ok=!closed&&!asleep&&!poweringOff()&&!voice?.speaking&&followingFace()&&clock.now()>=followPausedUntil&&tracker.enabled&&!motionFault&&tracker.aim(value.x,value.y,value.pose,clock.now(),value.gain);if(counterFrom!==undefined&&typeof trace==='function')trace(`[robottino] turn aim x=${Math.round((value.x??0)*100)} ${ok?'taken':'refused'}\n`);return ok;},
       // Following alone, no face in sight: the head goes back to where one was last seen (live-device.js).
-      look(value){return !closed&&!asleep&&!poweringOff()&&followingFace()&&clock.now()>=followPausedUntil&&tracker.enabled&&!motionFault&&tracker.lookAt(value.y,value.p,clock.now());},
+      look(value){return !closed&&!asleep&&!poweringOff()&&!voice?.speaking&&followingFace()&&clock.now()>=followPausedUntil&&tracker.enabled&&!motionFault&&tracker.lookAt(value.y,value.p,clock.now());},
       reaction(kind){if(!closed)reactions[kind]?.();},
-      faceStyle(style){if(!Object.hasOwn(FACE_STYLES,style))throw Error("invalid_style");Preference.set("robottino","faceStyle",style);face.behavior.setStyle(face,style);},
+      faceStyle(style){if(!Object.hasOwn(Portrait.FACE_STYLES,style))throw Error("invalid_style");Preference.set("robottino","faceStyle",style);face.behavior.setStyle(face,style);},
       motionEnabled:()=>tracker.enabled&&!motionFault,
       // A head command waiting for the servos' confirmation: the camera waits, so the replies on the servo line are
       // read at once (9 Nov 2026: with the camera busy, a reply read late looked lost and the 1.2 s check fired).
@@ -1644,8 +1944,14 @@ function startRobottino(robot){
       // The rover is looking for the face with the whole body: the head does not look around (live-device.js). How many
       // turns it has made, or nothing when the body is not searching.
       bodyQuick:()=>roverFollow.quick, // short pauses: the quick detectors only
-      bodySearch:()=>!closed&&roverMaySearch()&&roverAllowed()&&!roverUnsafe()&&roverBody.free(clock.now())?roverFollow.steps:undefined,
+      // Only once the body has begun (owner, 27 Nov 2026, «prima cerca con la testa»): until then the head looks around as
+      // without the rover; at 0 steps it used to stay still and the body turned after 3 s.
+      bodySearch:()=>!closed&&K.BODY_SEARCH&&roverMaySearch()&&roverAllowed()&&!roverUnsafe()&&roverBody.free(clock.now())&&roverFollow.steps>0?roverFollow.steps:undefined,
       conversation:()=>!!voice?.active,
+      // «Cerca la tazza» going: the camera is the search's (owner, 29 Nov 2026: «è girato verso la bottiglia ma non
+      // l'ha vista»: the iPhone's video starting, 3–7 s each, and following switching on and off cancelled every
+      // picture of the first row). The iPhone's video waits (camera_busy, the app asks again later).
+      cameraHeld:()=>!!seek.run,
       listening:()=>voice?.phase==='listening', // following sends small frames meanwhile: the microphone comes first
       mediaPaused:()=>explore.walk.active&&!!voice?.speaking,
       speaking:()=>!!voice?.speaking, // following sends nothing meanwhile: the voice comes first
@@ -1663,7 +1969,7 @@ function startRobottino(robot){
         if(closed||!remoteActive||calibrating||!tracker.enabled||motionFault||posePending||remoteDance||cameraFollow||!headQuiet())throw Error('motion_unavailable');
         // 90° sideways and up to 85° from the iPhone (owner, 9 Nov 2026), at the one head speed: the servos confirm
         // the command at once and the head gets there in up to about 7 s.
-        const rotation=safeRotation({y:value.yaw*Math.PI/180,p:value.pitch*Math.PI/180});
+        const rotation=Cal.safeRotation({y:value.yaw*Math.PI/180,p:value.pitch*Math.PI/180});
         const token={};pendingPose=token;posePending=true;poseConfirmed=false;poseStarted=clock.now();
         if(!Number.isFinite(poseStarted)){failMotion('Temporizzazione non valida: movimenti bloccati.');throw Error('invalid_clock');}
         let superseded=false;
@@ -1681,7 +1987,10 @@ function startRobottino(robot){
     // the safety blocked the motions until the next restart). Waits for them, at most K.LIVE_AFTER_ARM_MS.
     const from=clock.now(),go=()=>{
       if(closed||revision!==liveRevision)return;
-      if((arming||posePending)&&clock.now()-from<K.LIVE_AFTER_ARM_MS){Timer.set(go,250);return;}
+      // Also while the automatic start is due (29 Nov 2026, 12:32 and 12:35: at the end of waking up the connection
+      // opened first, held the robot 2.3 s and the switching on, begun a moment later, passed its watchdog).
+      const armDue=autoArmAt!==undefined&&clock.now()>=autoArmAt;
+      if((arming||posePending||armDue)&&clock.now()-from<K.LIVE_AFTER_ARM_MS){Timer.set(go,250);return;}
       if(clock.now()>from&&typeof trace==='function')trace(`[robottino] live waited ${Math.round(clock.now()-from)} ms for the motors\n`);
       void live.connect().catch(()=>{say('Live: connessione non disponibile.');lightError();scheduleReconnect(revision);});
     };
@@ -1788,7 +2097,7 @@ function startRobottino(robot){
     try{robot.motion.lookAt([1,0,0]);}catch{}
     try{robot.motion.lookAway();}catch{}
     for(let waited=0;;waited+=50){
-      if(Number.isFinite(rotation.y)&&Number.isFinite(rotation.p))return rawFromHost(rotation);
+      if(Number.isFinite(rotation.y)&&Number.isFinite(rotation.p))return Cal.rawFromHost(rotation);
       if(waited>=500||closed)break;
       await pause(50);
     }
@@ -1800,7 +2109,7 @@ function startRobottino(robot){
     const token={};pendingPose=token;posePending=true;poseConfirmed=false;poseStarted=clock.now();
     void readPosition().then(raw=>{
       if(closed||pendingPose!==token||!tracker.enabled||motionFault)return;
-      const from=raw?rotationFromRaw(raw,headCal):{y:HEAD_LIMITS.yaw,p:0},now=clock.now();
+      const from=raw?Cal.rotationFromRaw(raw,headCal):{y:Cal.HEAD_LIMITS.yaw,p:0},now=clock.now();
       calDiag('centre:'+(raw?`${raw.yaw},${raw.pitch}`:'noread'));
       headMove={from,to:from,start:now,duration:0};
       return setHeadPose({y:0,p:START_PITCH,r:0}).then(()=>{if(!closed&&pendingPose===token){tracker.yaw=0;tracker.pitch=START_PITCH;}});
@@ -1934,7 +2243,7 @@ function startRobottino(robot){
   // marked NaN before each reading, so a reading that never arrives is not taken for a fresh one.
   const readHead=now=>{
     const rotation=headRotation();if(!rotation)return;
-    if(calibrating.asked&&Number.isFinite(rotation.y)&&Number.isFinite(rotation.p))calibrating.last={...rawFromHost(rotation),at:now};
+    if(calibrating.asked&&Number.isFinite(rotation.y)&&Number.isFinite(rotation.p))calibrating.last={...Cal.rawFromHost(rotation),at:now};
     rotation.y=NaN;rotation.p=NaN;calibrating.asked=true;
     try{robot.motion.lookAt([1,0,0]);}catch{}
     try{robot.motion.lookAway();}catch{}
@@ -1975,7 +2284,7 @@ function startRobottino(robot){
     if(!last||!(now-last.at<=600)){calDiag(key+':noread');showCalibrationStep('Non leggo la posizione dei motori: riprova. ');return;}
     calibrating.readings[key]={yaw:last.yaw,pitch:last.pitch};calDiag(`${key}:${last.yaw},${last.pitch}`);
     if(++calibrating.step<CAL_STEPS.length){showCalibrationStep();return;}
-    const {calibration,error}=fromMeasurements(calibrating.readings);
+    const {calibration,error}=Cal.fromMeasurements(calibrating.readings);
     if(error){
       calDiag('err:'+error);calibrating.phase='retry';
       face.behavior.showPanel(face,{title:(calibrationErrors[error]??'Misure non valide.')+' Rifacciamo le misure?',items:[
@@ -1999,7 +2308,7 @@ function startRobottino(robot){
       finally{if(pendingPose===token){pendingPose=undefined;posePending=false;}}
       if(closed||!calibrating||revision!==motionRevision||motionFault)return;
       if(!refused){tracker.yaw=rotation.y;tracker.pitch=rotation.p;i++;await pause(Math.round(duration*1000)+400);continue;}
-      const raw=servoPositions(safeRotation(rotation),calibrating.trial),narrower=++refusals<=16?narrowRange(calibrating.trial,raw):undefined;
+      const raw=Cal.servoPositions(Cal.safeRotation(rotation),calibrating.trial),narrower=++refusals<=16?Cal.narrowRange(calibrating.trial,raw):undefined;
       calDiag(`refused:${raw.yaw},${raw.pitch}`);
       if(!narrower){failMotion('Il motore rifiuta le posizioni vicino al centro: movimenti bloccati.',refused);finishCalibrationCheck();return;}
       calibrating.trial=narrower;calibrating.narrowed=true;await pause(300);
@@ -2028,7 +2337,7 @@ function startRobottino(robot){
   };
   const saveCalibration=()=>{
     if(closed||calibrating?.phase!=='confirm')return;const calibration=calibrating.trial;
-    try{Preference.set('robottino','headCal',storeCalibration(calibration));Preference.set('robottino','calibrated',true);}
+    try{Preference.set('robottino','headCal',Cal.storeCalibration(calibration));Preference.set('robottino','calibrated',true);}
     catch{endCalibration();closeMenu();say('Calibrazione non salvata: riprova.');lightError();return;}
     headCal=calibration;endCalibration();calDiag('saved');closeMenu();tracker.enabled=true;say('Calibrazione salvata. Movimenti attivi.');live?.hello?.();
   };
@@ -2040,12 +2349,12 @@ function startRobottino(robot){
   // Home Wi-Fi or iPhone hotspot (owner, 10 Nov 2026): the robot keeps two networks and at each start uses the main
   // one if it sees it, else the other. This button makes the other one the main network; it is used from the next
   // start (the host connects only when it starts). Passwords never leave the robot.
-  const networkName=()=>{const first=loadNetworks(Preference)[0]?.ssid;return typeof first==='string'?first.slice(0,10):'—';};
+  const networkName=()=>{const first=WifiSwitch.loadNetworks(Preference)[0]?.ssid;return typeof first==='string'?first.slice(0,10):'—';};
   const switchNetwork=()=>{
-    const list=loadNetworks(Preference);
+    const list=WifiSwitch.loadNetworks(Preference);
     if(list.length<2){say('Conosco una sola rete Wi-Fi: invia l’altra dall’app (scheda Robot).');return;}
     const next=[list[1],list[0]];
-    try{saveNetworks(Preference,next);Preference.set('wifi','ssid',next[0].ssid);Preference.set('wifi','password',next[0].password);}
+    try{WifiSwitch.saveNetworks(Preference,next);Preference.set('wifi','ssid',next[0].ssid);Preference.set('wifi','password',next[0].password);}
     catch{say('Non riesco a salvare la rete scelta.');return;}
     say(`Rete scelta: ${next[0].ssid}. Spegni e riaccendi il robot per usarla.`);
   };
@@ -2069,7 +2378,7 @@ function startRobottino(robot){
         askSwitch(key,label,message,openMenu);
       }}))
     ];
-    if(loadNetworks(Preference).length>=2)items.push({label:`Rete: ${networkName()}`,action:run(switchNetwork)});
+    if(WifiSwitch.loadNetworks(Preference).length>=2)items.push({label:`Rete: ${networkName()}`,action:run(switchNetwork)});
     if(Modules.has('embedded:io/serial'))items.push({label:`K210: ${k210?'sì':'no'}`,action:run(()=>{
       const on=!k210;try{Preference.set('robottino','k210',on);}catch{}
       if(on){k210Open();say(k210?'Camera K210: accesa. Ascolto sulla porta C.':'Camera K210: porta seriale non disponibile.');}
@@ -2083,10 +2392,13 @@ function startRobottino(robot){
 //     // Both motors forward at 30% for one second (then the robot stops them): only with the hub ready. The menu holds 12
 //     // buttons, so it takes the place of the temporary duplex test (already done, 14 Nov 2026) and «Chiudi» stays.
 //     if(lego?.state==='ready')items.push({label:'Prova motori LEGO',action:run(()=>{if(!lego?.drive(30,30,1000))say('LEGO: motori non pronti.');})});
-    if(Modules.has('embedded:io/i2c'))items.push({label:`Rover: ${rover?'sì':'no'}`,action:run(()=>{
-      // Off: following with the rover is off with it, for good (not back by itself at the next start), and the iPhone is told.
-      if(rover){roverClose();try{Preference.set('robottino','rover',false);Preference.set('robottino','roverFollow',false);}catch{}say('Rover: spento.');live?.hello?.();return;}
-      if(roverOpen()){try{Preference.set('robottino','rover',true);}catch{}say(tofOpen()?'Rover: collegato, con il sensore di ostacoli.':'Rover: collegato.');live?.hello?.();}
+    if(Modules.has('embedded:io/i2c'))items.push({label:`Rover: ${rover?'sì':roverSeek!==undefined?'cerco…':'no'}`,action:run(()=>{
+      // Off (also while it is being looked for): following with the rover is off with it, for good (not back by itself
+      // at the next start), and the iPhone is told.
+      if(rover||roverSeek!==undefined){roverClose();try{Preference.set('robottino','rover',false);Preference.set('robottino','roverFollow',false);}catch{}say('Rover: spento.');live?.hello?.();return;}
+      // On: saved even when it does not answer yet, since it is looked for until it does (switched on later, a cable).
+      const found=roverOpen();try{Preference.set('robottino','rover',true);}catch{}
+      if(found){say(tofOpen()?'Rover: collegato, con il sensore di ostacoli.':'Rover: collegato.');live?.hello?.();}
     })});
     // A small turn on the spot (no edge of the desk to fall from), then the robot stops it. The menu holds 12 buttons,
     // so it takes the place of the temporary duplex test and «Chiudi» stays.
@@ -2130,7 +2442,20 @@ function startRobottino(robot){
   // TEMPORARY diagnostics (9 Nov 2026, motions blocked in a conversation): the loop runs every 100 ms; a longer gap
   // means the robot was busy elsewhere. Logged on USB only (no flash write), with what was going on.
   let lastLoopAt;
-  timer=Timer.repeat(()=>{
+  // TEMPORARY (29 Nov 2026, «non mi sente»: in calls the microphone was read only every 0.8-1 s and the K210's pictures
+  // were lost, with or without the rover; the cause is not in the log): every 5 s of a conversation, how long the
+  // robot's own turns took at most and in all, what the suspected parts took (the card's log, the K210's line, the
+  // rover and the sensors on port A) and the longest wait from one turn to the next (anything else holding JavaScript).
+  const turnCost={turns:0,all:0,most:0,sd:0,k210:0,rover:0,sensors:0,between:0,at:undefined,last:undefined};
+  const turnPart=(part,from)=>{turnCost[part]+=clock.now()-from;};
+  const turnShow=now=>{
+    const c=turnCost;if(!voice?.active||typeof trace!=='function'){c.at=undefined;return;}
+    if(c.at===undefined){Object.assign(c,{turns:0,all:0,most:0,sd:0,k210:0,rover:0,sensors:0,between:0,at:now});return;}
+    if(now-c.at<5000)return;
+    trace(`[robottino] turns ${c.turns} took ${Math.round(c.all)} ms, most ${Math.round(c.most)} (sd ${Math.round(c.sd)} k210 ${Math.round(c.k210)} rover ${Math.round(c.rover)} sensors ${Math.round(c.sensors)}), longest wait ${Math.round(c.between)} ms\n`);
+    Object.assign(c,{turns:0,all:0,most:0,sd:0,k210:0,rover:0,sensors:0,between:0,at:now});
+  };
+  const loopTurn=()=>{
     if(closed)return;
     const now=clock.now();
     if(lastLoopAt!==undefined&&now-lastLoopAt>400&&typeof trace==='function')trace(`[robottino] stall ${Math.round(now-lastLoopAt)} voice=${voice?.phase??'-'} live=${remoteActive?1:0} follow=${cameraFollow?1:0} cam=${live?.busy?.()?1:0} net=${socketModule?.connecting?.()?1:0} pose=${posePending?1:0}\n`);
@@ -2157,7 +2482,8 @@ function startRobottino(robot){
       const hold=!!voice?.active&&!voiceReady;
       if(hold!==videoHold){videoHold=hold;live.videoHeld=hold;selfSwitching=true;void Promise.resolve().then(()=>live.videoSync(selfFollowWanted()&&!!live.selfAvailable)).catch(()=>{}).finally(()=>{selfSwitching=false;});}
     }
-    if(live?.selfAvailable&&!selfSwitching&&now>=selfRetryAt){
+    // Not during a search: switching the camera cancels its pictures (29 Nov 2026); it is as it was until the end.
+    if(live?.selfAvailable&&!selfSwitching&&now>=selfRetryAt&&!seek.run){
       const want=selfFollowWanted(),device=live;
       // On only when nothing else has the camera; off only when this conversation switched it on (not the iPhone's).
       if(want!==device.selfActive&&(want||!cameraFollow)){
@@ -2169,21 +2495,37 @@ function startRobottino(robot){
       }
     }
     {
-      const sleeping=!!live?.selfActive&&live.selfAloneMs>=K.ALONE_SLEEP_MS&&!voice?.active&&!remoteDriving()&&alertUntil===undefined&&!calibrating&&!dance.active&&!remoteDance&&!touchMotion&&!carried;
+      // Asleep with nobody in sight for 30 s, or at night after 10 minutes with nobody using the robot (idle-life.js, as
+      // Looi: then a face in sight does not wake it, someone using it does).
+      const sleeping=(!!live?.selfActive&&live.selfAloneMs>=K.ALONE_SLEEP_MS||idleLife.asleep)&&!voice?.active&&!remoteDriving()&&alertUntil===undefined&&!calibrating&&!dance.active&&!remoteDance&&!touchMotion&&!carried;
       if(sleeping!==asleep){
-        asleep=sleeping;asleepSince=asleep?now:undefined;if(typeof trace==='function')trace(`[robottino] ${asleep?'asleep: nobody for 30 s':'awake'}\n`);
+        asleep=sleeping;asleepSince=asleep?now:undefined;if(typeof trace==='function')trace(`[robottino] ${asleep?idleLife.asleep?'asleep: night, nobody using me for 10 min':'asleep: nobody for 30 s':'awake'}\n`);
         // Asleep, the head goes back to where it rests (straight, LOOK_UP up: where a person sitting at the desk is) and
         // stays there (owner, 14 Nov 2026: «mi sono risieduto ed è rimasto con la testa in alto»: it had fallen asleep
         // looking at where he had stood). Whoever sits down again is then in front of the camera.
         if(asleep){tracker.clearTarget();if(tracker.enabled&&!motionFault)tracker.lookAt(0,-LOOK_UP,now);}
         try{robot.face.setEyeOpen('left',asleep?0:1);robot.face.setEyeOpen('right',asleep?0:1);}catch{}
       }
+      // «Vita a riposo» (idle-life.js, as Looi): with someone in sight and nobody using the robot, now and then a silent scene — the head's
+      // steps as a local gesture (all its checks, the dances' ±10°) and a face for a moment —; the scene's own gesture
+      // and face are not activity. The hour only with the network's time.
+      const t=Date.now(),scene=idleLife.tick(now,{hour:t>Date.UTC(2025,0,1)?new Date(t).getHours():undefined,watched:!!live?.selfActive&&live.selfAloneMs<K.ALONE_SLEEP_MS,
+        busy:closed||!!wake||!!calibrating||poweringOff()||!!voice?.active||!!seek.run||remoteBusy()||dance.active||explore.walk.active||explore.wanted!==undefined||forceFollow.active||roverFollowing||carried||alertUntil!==undefined||asleep&&!idleLife.asleep
+          ||(!!speaking||!!touchSoundPlaying||!!remoteDance||!!touchMotion)&&!idleLife.playing(now)});
+      if(scene?.name==='sleep'){if(typeof trace==='function')trace('[robottino] idle: night, falling asleep\n');}
+      else if(scene&&!gestureBlock()&&gesture(scene.steps)){ // a scene waiting for the head is tried again quietly (third review, 28 Nov 2026: «gesture refused» at every turn for 2 s)
+        idleLife.started(now);
+        if(scene.face)try{robot.face.setEyeOpen('left',scene.face.eyes);robot.face.setEyeOpen('right',scene.face.eyes);robot.face.setMouthOpen(scene.face.mouth);robot.face.setEmotion(scene.face.emotion);}catch{}
+        if(typeof trace==='function')trace(`[robottino] idle ${scene.name}\n`);
+      }
+      try{seek.tick(now);}catch{}
+      if(idleLife.faceDone(now)&&!asleep)try{robot.face.setEyeOpen('left',1);robot.face.setEyeOpen('right',1);if(!voice?.active)robot.face.setMouthOpen(0);if(!(faceHoldUntil>now))robot.face.setEmotion(0);}catch{}
     }
     if(sense){
       try{
-        const reading=imu.sample,move=headMove,arrived=now>=move.start+arriving()*1000+K.SETTLE_MS,still=arrived&&headSettled();
+        const reading=imu.sample,move=headMove,arrived=now>=move.start+arriving()*1000+K.SETTLE_MS,driven=!!rover?.moving||now<roverQuietUntil,still=arrived&&headSettled()&&!driven; // driven: the wheels push the body (motion-sense.js HELD_DRIVEN_MS)
         if(tracker.enabled&&!motionFault&&!arming&&!calibrating)posedSince??=now;else posedSince=undefined;
-        const event=sense.update(reading?.accelerometer,reading?.gyroscope,{pitch:headNow(now).p,slack:arrived?0:Math.abs(move.to.p-move.from.p),still,posed:posedSince!==undefined&&now-posedSince>=K.POSED_AFTER_MS},now);
+        const event=sense.update(reading?.accelerometer,reading?.gyroscope,{pitch:headNow(now).p,slack:arrived?0:Math.abs(move.to.p-move.from.p),still,driven,posed:posedSince!==undefined&&now-posedSince>=K.POSED_AFTER_MS},now);
         if(event)motionEvent(event);
         phraseTurn(now);
         // TEMPORARY (first days of the motion sensor): every 5 s the state and the largest readings, with the head still
@@ -2212,13 +2554,22 @@ function startRobottino(robot){
     }catch{}
     // The log goes to the card when nothing is waiting on the servos and Robottino is not speaking (the card shares
     // a pin with the screen and a write holds JavaScript for a moment).
-    if(sdLog&&!posePending&&voice?.phase!=='speaking')try{sdLog.flush(sdLog.waiting>3000);}catch{}
-    try{k210?.tick();}catch{}
-    if(rover)try{roverTurn(now);}catch{}
+    {const at=clock.now();if(sdLog&&!posePending&&voice?.phase!=='speaking')try{sdLog.flush(sdLog.waiting>3000);}catch{}turnPart('sd',at);}
+    {const at=clock.now();try{k210?.tick();}catch{}turnPart('k210',at);}
+    if(rover){const at=clock.now();try{roverTurn(now);}catch{}turnPart('rover',at);}
+    // Switched on but not found yet (the rover switched on after the robot, a loose cable): looked for again every
+    // ROVER_RETRY_MS, quietly, in a quiet moment; found, as if «Rover: sì» had just been touched (and following with the
+    // rover back on if it was saved on).
+    else if(roverSeek!==undefined&&now>=roverSeek&&!posePending&&headQuiet()){
+      roverSeek=now+K.ROVER_RETRY_MS;
+      try{if(roverOpen(true)){
+        const sensor=tofOpen();say(sensor?'Rover: trovato, con il sensore di ostacoli.':'Rover: trovato.');
+        try{if(sensor&&Preference.get('robottino','roverFollow')===true)roverFollowing=true;}catch{}
+        live?.hello?.();
+      }}catch{}
+    }
     try{explore.turn(now);}catch{}
-    try{climateTurn(now);}catch{}
-    try{tofTurn(now);}catch{}
-    try{presenceTurn(now);}catch{}
+    {const at=clock.now();try{climateTurn(now);}catch{}try{tofTurn(now);}catch{}try{presenceTurn(now);}catch{}turnPart('sensors',at);}
     try{parkTurn(now);}catch{}
     if(wifiProbe&&now-wifiShownAt>=5000&&typeof trace==='function'){wifiShownAt=now;try{trace(`[robottino] wifi ${wifiProbe.wifiInfo()}\n`);}catch{}}
     // TEMPORARY (14 Nov 2026, «verifica se è possibile aumentare la RAM»): the robot's two memories, every 30 s.
@@ -2228,9 +2579,16 @@ function startRobottino(robot){
     else if(calibrating?.phase==='check'&&motionFault)finishCalibrationCheck(); // a pose watchdog fired during the check
     // Motions on by default (owner's request, 9 Nov 2026): at start, once hardware and head calibration are confirmed.
     // Not while the first connections open (TLS handshake): the straightening move would wait for its replies.
-    if(autoArmAt!==undefined&&now>=autoArmAt&&headQuiet()){
+    // Diagnosis (29 Nov 2026: on the robot the head no longer switched on by itself at start, while it does on the Mac):
+    // what holds the automatic start, every 3 s on the USB log, and why it is skipped.
+    // Nor while the robot wakes up (29 Nov 2026, twice in a day «Attivazione non confermata»: the eyes opening and the
+    // «Ciao» kept the robot so busy that the servos' replies were read 0.4 s late and the switching on passed its
+    // 1.2 s watchdog, the head blocked until a restart). The watchdog is the same; the switching on comes after it.
+    if(autoArmAt!==undefined&&now>=autoArmAt&&(!headQuiet()||wake)&&!(now-heldShownAt<3000)&&typeof trace==='function'){heldShownAt=now;trace(`[robottino] autoarm waiting: phrase=${speaking?1:0} ears=${ear?earMode??1:0} camera=${live?.busy?.()?1:0} net=${socketModule?.connecting?.()?1:0} audio=${voice?.busy?.()?1:0} wake=${wake?1:0}\n`);}
+    if(autoArmAt!==undefined&&now>=autoArmAt&&headQuiet()&&!wake){
       autoArmAt=undefined;
       if(headCal&&!calibrating&&!tracker.enabled&&!motionFault&&Preference.get('robottino','verified')===true&&Preference.get('robottino','calibrated')===true&&Preference.get('robottino','motionsOff')!==true){autoArmTries++;calDiag('autoarm');toggleMotion(true);}
+      else if(typeof trace==='function')trace(`[robottino] autoarm skipped: cal=${headCal?1:0} calibrating=${calibrating?1:0} on=${tracker.enabled?1:0} fault=${motionFault?1:0} off=${Preference.get('robottino','motionsOff')===true?1:0}\n`);
     }
     // While Robottino wakes up, at every turn (owner, 14 Nov 2026: «quando ha gli occhi chiusi si vede il viso bluastro»):
     // the yawn is the first sound after the start, and the face is looked at closely then.
@@ -2335,7 +2693,10 @@ function startRobottino(robot){
     }
     // While the iPhone is connected the head moves only on its commands, or to follow a face with the robot camera.
     if(remoteDriving()&&!followingFace())return;
-    if(followingFace()&&now<followPausedUntil)return; // a spoken head command is being held (voiceLook)
+    // A spoken head command is being held (voiceLook): following waits. Not «cerca la bottiglia» (29 Nov 2026, 13:36: it
+    // pauses following too, but moves the head by this very way: with following on, none of its views was ever sent,
+    // and the head stayed on the owner).
+    if(followingFace()&&now<followPausedUntil&&!seek.run)return;
     const value=dance.active?{active:true,gazeX:0,gazeY:0,rotation:dance.sample(now)}:tracker.tick(now);
     // No glances on its own at rest (owner, 9 Nov 2026: «anche con conversazione spenta si muove»): the head moves
     // only when commanded, following a face, for conversation gestures and reminders, or when touched.
@@ -2343,7 +2704,9 @@ function startRobottino(robot){
     if(value.rotation){tracker.yaw=value.rotation.y;tracker.pitch=value.rotation.p;}
     // Only a pose that changes goes to the servos: the same pose 10 times a second while following a still face
     // (9 Nov 2026) only loaded the servo line, where a reply now and then goes missing.
-    const unchanged=value.rotation&&(()=>{const goal=reachable(value.rotation,calibrating?.trial??headCal);return Math.abs(goal.y-headMove.to.y)<.002&&Math.abs(goal.p-headMove.to.p)<.002;})();
+    const unchanged=value.rotation&&(()=>{const goal=Cal.reachable(value.rotation,calibrating?.trial??headCal);return Math.abs(goal.y-headMove.to.y)<.002&&Math.abs(goal.p-headMove.to.p)<.002;})();
+    // Diagnosis (27 Nov 2026, «non compensa»): every head pose while a body turn goes, on the log.
+    if(counterFrom!==undefined&&value.rotation&&typeof trace==='function')trace(`[robottino] turn pose ${Math.round(value.rotation.y*180/Math.PI)} ${value.active?'active':'idle'} ${posePending?'busy':unchanged?'same':'sent'}\n`);
     if(value.active&&value.rotation&&!posePending&&!unchanged){
       posePending=true;poseConfirmed=false;
       const token={};pendingPose=token;poseStarted=now;
@@ -2357,6 +2720,11 @@ function startRobottino(robot){
       }).catch(error=>{if(!closed&&pendingPose===token)failMotion('Errore del movimento: nuovi movimenti bloccati.',error);})
         .finally(()=>{if(pendingPose===token){pendingPose=undefined;posePending=false;}});
     }
+  };
+  timer=Timer.repeat(()=>{
+    const from=clock.now(),c=turnCost;
+    if(c.last!==undefined&&from-c.last>c.between)c.between=from-c.last;
+    try{loopTurn();}finally{const took=clock.now()-from;c.last=clock.now();c.turns++;c.all+=took;if(took>c.most)c.most=took;try{turnShow(c.last);}catch{}}
   },100);
   // Face positions over Bluetooth (the upstream example this MOD grew from: a page with MediaPipe says where the face
   // is) only when switched on on the robot: preference bleTracking true (14 Nov 2026). Until then the session was
@@ -2365,14 +2733,14 @@ function startRobottino(robot){
   // the app nor the robot's own following uses it.
   if(Preference.get('robottino','bleTracking')===true)void (async()=>{
     const peer=robot.connectivity.localPeer;if(!peer){say('Inseguimento: trasporto BLE non disponibile.');return;}
-    const opened=await peer.open({transport:'ble',service:MEDIAPIPE_BLE_SERVICE,displayName:'Robottino'});
+    const opened=await peer.open({transport:'ble',service:Mediapipe.MEDIAPIPE_BLE_SERVICE,displayName:'Robottino'});
     if(closed){opened.close();return;}session=opened;
     const subscriptions=[];unsubscribe=()=>{for(const off of subscriptions)off();subscriptions.length=0;};
     subscriptions.push(session.subscribe('target.update',message=>{if(!closed&&!dance.active)tracker.accept(message?.payload,clock.now());}));
     let sequence=0;
-    subscriptions.push(session.subscribe(MEDIAPIPE_BLE_MESSAGE_TYPE,message=>{
+    subscriptions.push(session.subscribe(Mediapipe.MEDIAPIPE_BLE_MESSAGE_TYPE,message=>{
       if(closed)return;
-      const parsed=parseTrackingPayload(message?.payload);if(!parsed?.face)return;
+      const parsed=Mediapipe.parseTrackingPayload(message?.payload);if(!parsed?.face)return;
       if(!dance.active)tracker.accept({id:'mediapipe-face',x:Math.max(0,Math.min(1,.5-parsed.face.yaw/1.1)),y:Math.max(0,Math.min(1,.5-parsed.face.pitch/.6)),confidence:1,sequence:++sequence},clock.now());
       if(parsed.faceParts){robot.face.setEyeOpen('left',parsed.faceParts.eyeOpen.left);robot.face.setEyeOpen('right',parsed.faceParts.eyeOpen.right);robot.face.setMouthOpen(parsed.faceParts.mouthOpen);}
       if(parsed.emotion)robot.face.setEmotion(parsed.emotion==='happy'?3:0);

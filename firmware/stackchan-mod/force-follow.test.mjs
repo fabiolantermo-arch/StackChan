@@ -26,7 +26,9 @@ test('the hand comes nearer: back; goes away: forward, faster when the differenc
 });
 test('the keep distance is never nearer than nearestMm nor farther than farthestMm',()=>{
   const near=hooked();near.feed(60,L.settleMs);assert.equal(near.keep,L.nearestMm);
-  const far=hooked();far.feed(450,L.settleMs);assert.equal(far.keep,L.farthestMm);
+  const far=hooked();far.hand(.5,L.settleMs);far.feed(700,L.settleMs);assert.equal(far.keep,L.watchedFarthestMm,'with the iPhone watching the hand may be far; kept at most watchedFarthestMm');
+  // Without the iPhone, as before (code review, 28 Nov 2026): at most farthestMm, well inside goneMm.
+  const alone=hooked();alone.feed(450,L.settleMs);assert.equal(alone.keep,L.farthestMm);assert.ok(L.farthestMm<L.goneMm-100);
 });
 test('left and right from the iPhone: a hand on the robot\'s left of the picture (x < 0.5) is a slide to the left (x < 0); an old place counts no more',()=>{
   const f=hooked();f.feed(200,L.settleMs);let t=L.settleMs+300;
@@ -44,4 +46,11 @@ test('it lets go when the hand is gone for a moment, or after the time limit; a 
   assert.deepEqual(feed(f,Array(20).fill(2000),L.settleMs+500).at(-1),{end:'hand gone'});assert.equal(f.active,false);
   assert.equal(f.feed(200,L.settleMs+2000),undefined,'let go: nothing more');
   const g=hooked();assert.deepEqual(g.feed(200,L.maxMs),{end:'time limit'});
+});
+test('as Looi (28 Nov 2026): while the iPhone tells where the open hand is, a fist or the hand gone (no more places for handLostMs) ends the Force; the hand may be up to watchedGoneMm away',()=>{
+  const f=hooked();f.hand(.5,0);f.feed(600,L.settleMs);assert.equal(f.keep,600,'an open hand seen at 60 cm: kept there');
+  f.hand(.5,L.settleMs+200);assert.deepEqual(f.feed(800,L.settleMs+300)?.y>0,true,'80 cm, still watched: forward toward it');
+  assert.equal(f.active,true);
+  assert.deepEqual(f.feed(650,L.settleMs+200+L.handLostMs),{end:'hand closed'},'no place for a second: the fist (or the hand gone)');
+  const g=hooked();g.feed(200,L.settleMs);assert.equal(g.feed(200,L.settleMs+5000)?.end,undefined,'without the iPhone, only the sensor decides');
 });

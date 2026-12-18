@@ -127,6 +127,22 @@ it('robot call with tools: agenda, weather and tags in the context, then the gre
   expect(h.toRobot[0]).toEqual({type:'robot.tools',notice:true,room:true});
   h.client.close();
 });
+it('the call opened by «Esplora» (&exploring=1; owner, 29 Nov 2026: «evita i dati sul meteo»): no weather fetched, none in the greeting or the context',async()=>{
+  const h=await robotCall('&sessionId=robot&tools=1&rover=1&explore=1&exploring=1');const greeting=next(h.server,'user_message');
+  h.server.send(JSON.stringify({type:'conversation_initiation_metadata'}));
+  await wait(20);h.client.send(JSON.stringify({type:'robot.agenda',items:[]}));
+  const said=(await greeting).text;expect(said).toMatch(/Ciao/);expect(said).not.toMatch(/°C|pioggia|Subito dopo «Ciao»/);
+  const context=h.messages.find(m=>m.type==='contextual_update').text;expect(context).not.toMatch(/Meteo adesso/);
+  expect((globalThis.fetch as any).mock.calls.some(([url]:[unknown])=>String(url).includes('open-meteo'))).toBe(false);
+  h.client.close();
+  // Only from a robot that can explore (&explore=1): otherwise the flag means nothing and the weather stays.
+  vi.restoreAllMocks();const other=await robotCall('&sessionId=robot&tools=1&exploring=1');const hello=next(other.server,'user_message');
+  other.server.send(JSON.stringify({type:'conversation_initiation_metadata'}));await wait(20);other.client.send(JSON.stringify({type:'robot.agenda',items:[]}));
+  expect((await hello).text).toMatch(/9 °C/);other.client.close();
+  // The agent's own rover move while exploring, refused by the robot: the words say the exploring goes on.
+  const {toolResultText}=await import('../src/robot-tools');
+  expect(toolResultText({tool:'rover',move:'forward',ms:1000} as any,{ok:false,code:'exploring'})).toEqual({text:expect.stringMatching(/l’esplorazione continua/),error:true});
+});
 it('the room\'s temperature and humidity from the robot\'s sensor go into the context, with the rule to use them (21 Nov 2026)',async()=>{
   const {roomText}=await import('../src/robot-tools');
   const h=await robotCall();const greeting=next(h.server,'user_message');
@@ -251,4 +267,21 @@ it('the weather\'s place: the owner\'s fixed one when set, otherwise the place o
   expect(await call({})).toBe('41.9,12.5');
   expect(await call({WEATHER_PLACE:'-33.87,151.21'})).toBe('-33.9,151.2');
   expect(await call({WEATHER_PLACE:'non un luogo'})).toBe('41.9,12.5');
+});
+it('the robot\'s own flags reach its call (29 Nov 2026: explore, exploring, find and heard were lost on this route, so the weather stayed in the greeting of «Esplora»)',async()=>{
+  const worker=(await import('../src/index')).default;
+  const device='d'.repeat(40);
+  const forwarded=async(query:string)=>{
+    let url='';
+    const sessions={getByName:(name:string)=>name.startsWith('quota:')?{consume:async()=>true}:{fetch:async(request:Request)=>{url=request.url;return new Response('ok');}}};
+    const bindings={ROBOT_API_TOKEN:'a'.repeat(40),ROBOT_DEVICE_TOKEN:device,CHAT_SESSIONS:sessions,ROBOT_MEMORY:{getByName:()=>({preferences:async()=>({provider:'elevenlabs'})})}};
+    await worker.fetch(new Request('https://unit/api/robot/voice'+query,{headers:{authorization:'Bearer '+device,upgrade:'websocket'}}),bindings as any,{waitUntil(){},passThroughOnException(){}} as any);
+    return new URL(url).searchParams;
+  };
+  const all=await forwarded('?audio=ima&lips=1&mic=alaw&tools=1&rover=1&explore=1&exploring=1&find=1&heard=1&other=1');
+  for(const flag of ['tools','rover','explore','exploring','find','heard'])expect(all.get(flag),flag).toBe('1');
+  expect(all.get('other')).toBeNull();expect(all.get('sessionId')).toBe('robot');
+  expect((await forwarded('?audio=ima&mic=alaw8')).get('mic')).toBe('alaw8');expect((await forwarded('?audio=ima&mic=other')).get('mic')).toBeNull();
+  const none=await forwarded('?audio=ima&explore=yes&find=0');
+  for(const flag of ['explore','exploring','find','heard'])expect(none.get(flag),flag).toBeNull();
 });

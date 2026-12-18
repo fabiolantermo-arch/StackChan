@@ -71,6 +71,13 @@ export function lipsBetween(from,to,level=0){
   const shape=from||to;if(!shape||!whole(shape))return undefined;
   return level<=0?shape+'h':level<=5?shape+'6':shape+'7';
 }
+// Room in the robot (owner, 28 Nov 2026: «libera memoria quasi piena del robot»): the faces that differ from the
+// serene one only inside this box are in the MOD as that box only (<prefix><frame>-patch), drawn by face.js over
+// the serene face: the same pixels on the screen, 21–68 KB instead of 150 each. Made by prepare-portrait-patches.mjs
+// from the whole pictures in assets/, checked pixel by pixel by portrait-patches.test.mjs.
+export const PORTRAIT_PATCHES={portrait:{left:84,top:80,width:160,height:142,frames:['angry']},white:{left:52,top:38,width:216,height:162,frames:['happy','sad','blink']},redhead:{left:115,top:105,width:98,height:111,frames:['happy','sad','angry','blink','scared']}};
+/** What a face's picture is made of: the whole picture, or the serene one with a patch over it. */
+export const portraitLayers=(style,base)=>PORTRAIT_PATCHES[style]?.frames.includes(base)?{frame:'neutral',patch:`${base}-patch`,box:PORTRAIT_PATCHES[style]}:{frame:base};
 /** The picture under the mouth (neutral, happy, sad, angry, blink) and the mouth pose over it (0 = none). A blink
  *  shows the whole blinking picture: its mouth area is not the serene one. */
 export function portraitView(state={},time=0,blinking,style){
@@ -78,8 +85,12 @@ export function portraitView(state={},time=0,blinking,style){
   // while talking, with their own mouths, and do not blink (the blinking picture is the serene face).
   // Scared (emotion 6, only when the robot is turned over): the same, for the face that has the picture; else sad.
   if(state.emotion===1||state.emotion===2||state.emotion===SCARED){const mood=state.emotion===1?'angry':state.emotion===SCARED&&MOOD_MOUTH_BOXES.scared[style]?'scared':'sad',mouth=mouthLevel(Number.isFinite(state.mouth?.open)?state.mouth.open:0);return {base:mood,mouth,mood};}
-  const phase=time%4700;
-  if(Math.min(state.eyes?.left?.open??1,state.eyes?.right?.open??1)<.25 || (blinking??(phase>=4490&&phase<4610)))return {base:'blink',mouth:0};
+  const phase=time%4700,left=state.eyes?.left?.open??1,right=state.eyes?.right?.open??1;
+  // A wink (the imitation, 28 Nov 2026, as Looi): one eye closed and the other open, for a face with the waking eyes'
+  // box (prepare-wink-eyes.swift: <style>wink-l, the eye on the LEFT OF THE SCREEN closed, and wink-r, drawn over the
+  // serene face). eyes.left is the eye on the left of the screen. A face without the pictures closes both.
+  if(WAKE_BOXES[style]&&Math.min(left,right)<.25&&Math.max(left,right)>=.6)return {base:'neutral',mouth:0,wink:left<right?'l':'r'};
+  if(Math.min(left,right)<.25 || (blinking??(phase>=4490&&phase<4610)))return {base:'blink',mouth:0};
   // A shape of the lips (state.lips: the picture's name, '2', '2h', '26'…; from the letters of the reply): over the serene face, like the
   // talking mouths; not over the angry, sad and scared faces, which keep their own mouths, and not during a blink.
   if(typeof state.lips==='string'&&LIPS_PICTURES.has(state.lips)&&LIPS_BOXES[style])return {base:'neutral',mouth:0,lips:state.lips};

@@ -1,14 +1,14 @@
 // The RoverC Pro (rover-wire.js): the bytes of M5Stack's I2C protocol and the robot's own limits. No rover needed.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {wheelSpeeds,motorMessage,stopMessage,clampSpeed,createRover,gripMessage,GRIP,ROVER_ADDRESS,ROVER_PINS,ROVER_LIMITS,STOP_RETRY} from './rover-wire.js';
+import {wheelSpeeds,motorMessage,stopMessage,clampSpeed,createRover,scanBus,gripMessage,GRIP,GRIP_LIMIT,ROVER_ADDRESS,ROVER_PINS,ROVER_LIMITS,STOP_RETRY,KICK} from './rover-wire.js';
 const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join(' ');
 
-test('the four wheels: forward, sideways and turning mixed as M5Stack\'s library does, within the limit',()=>{
+test('the four wheels: forward, sideways and turning mixed as M5Stack\'s library does (turning the other way round), within the limit',()=>{
   assert.deepEqual(wheelSpeeds({y:40}),[40,40,40,40]);
   assert.deepEqual(wheelSpeeds({x:40}),[40,-40,-40,40]);
-  assert.deepEqual(wheelSpeeds({z:40}),[-40,40,-40,40]);
-  assert.deepEqual(wheelSpeeds({y:50,z:50}),[-25,75,-25,75],'turning takes room from going forward');
+  assert.deepEqual(wheelSpeeds({z:40}),[40,-40,40,-40],'clockwise seen from above: the other way round from M5Stack\'s library (owner, 27 Nov 2026)');
+  assert.deepEqual(wheelSpeeds({y:50,z:50}),[75,-25,75,-25],'turning takes room from going forward');
   assert.deepEqual(wheelSpeeds({x:80,y:80},50),[50,0,0,50],'never beyond the limit');
   assert.deepEqual(wheelSpeeds({y:'x'}),[0,0,0,0]);
   assert.equal(clampSpeed(-300,50),-50);assert.equal(clampSpeed(10,-5),0);
@@ -28,7 +28,7 @@ test('opens on Port A at 0x38 and stops the wheels first; nothing moves before',
   assert.equal(rover.move({y:30}),false,'not open yet');assert.equal(p.writes.length,0);
   assert.equal(rover.open(),true);assert.equal(rover.state,'ready');
   assert.deepEqual({data:p.lines[0].options.data,clock:p.lines[0].options.clock,address:p.lines[0].options.address},{...ROVER_PINS,address:ROVER_ADDRESS});
-  assert.deepEqual(p.writes,['00 00 00 00 00']);
+  assert.deepEqual(p.writes,['00 00 00 00 00','10 0f'],'the stop, then the gripper open (27 Nov 2026: a known place from the start)');
 });
 test('every move is stopped by the robot itself, never later than the limit',()=>{
   const p=pretend(),rover=createRover({I2C:p.I2C,timer:p.timer});rover.open();
@@ -47,15 +47,17 @@ test('no rover on the wire: not ready, the line is given back; a failed write st
   p.fail(true);assert.equal(rover.move({z:30}),false);assert.equal(rover.state,'error');assert.equal(rover.moving,true,'the stop after it was not confirmed either');
   p.fail(false);assert.equal(rover.open(),true,'can be opened again');assert.equal(rover.moving,false,'opening writes the zero');assert.equal(p.timers.size,0);
 });
-test('the gripper (15 Nov 2026): servo 1, one byte at 0x10, only the two angles of M5Stack\'s example; a failed write is not a success',()=>{
-  assert.equal(hex(gripMessage('gripOpen')),'10 5a');assert.equal(hex(gripMessage('gripClose')),'10 0a');
-  assert.equal(hex(gripMessage('gripHalf')),'10 32','«chiudi poco»: half way');assert.ok(GRIP.half>Math.min(GRIP.open,GRIP.closed)&&GRIP.half<Math.max(GRIP.open,GRIP.closed),'between the two, never beyond');
+test('the gripper (15 Nov 2026): servo 1, one byte at 0x10, low angles open, high angles close (measured 27 Nov 2026); a failed write is not a success',()=>{
+  assert.equal(hex(gripMessage('gripOpen')),'10 0f');assert.equal(hex(gripMessage('gripClose')),'10 55');
+  assert.equal(hex(gripMessage('gripHalf')),'10 32','«chiudi poco»: 50, half way');assert.ok(GRIP.half>Math.min(GRIP.open,GRIP.closed)&&GRIP.half<Math.max(GRIP.open,GRIP.closed),'between the two, never beyond');
   assert.equal(gripMessage('gripWide'),null);assert.equal(gripMessage('forward'),null);
-  assert.deepEqual([GRIP.open,GRIP.closed].sort((a,b)=>a-b),[10,90],'nothing beyond what M5Stack itself sends');
+  // 27 Nov 2026, real rover: 10 pushes the open gripper against its stop, the fingers touch at 80, fully closed at 85 (owner); beyond, the servo burns.
+  assert.ok(GRIP.open<GRIP.half&&GRIP.half<GRIP.closed,'low opens, high closes');assert.ok(GRIP.open>10,'not against the open stop');assert.equal(GRIP.closed,GRIP_LIMIT,'closed: the fingers just touch');assert.ok(GRIP_LIMIT<=85,'85 at most (owner, 27 Nov 2026)');
+  assert.ok([GRIP.open,GRIP.half,GRIP.closed].every(a=>a>=0&&a<=GRIP_LIMIT),'never beyond where the fingers touch');
   const p=pretend(),rover=createRover({I2C:p.I2C,timer:p.timer});
   assert.equal(rover.grip('gripOpen'),false,'not before the rover answers');
   rover.open();const before=p.writes.length;
-  assert.equal(rover.grip('gripClose'),true);assert.deepEqual(p.writes.slice(before),['10 0a']);assert.equal(rover.moving,false,'no wheel turns, nothing to stop');
+  assert.equal(rover.grip('gripClose'),true);assert.deepEqual(p.writes.slice(before),['10 55']);assert.equal(rover.moving,false,'no wheel turns, nothing to stop');
   assert.equal(rover.grip('gripSideways'),false);assert.equal(p.writes.length,before+1);
   // While the wheels turn the gripper may move: the move goes on and is stopped as always.
   rover.go('forward',30,500);assert.equal(rover.grip('gripOpen'),true);assert.equal(rover.moving,true);p.run();assert.equal(p.writes.at(-1),'00 00 00 00 00');
@@ -114,4 +116,22 @@ test('every positive forward translation consults the guard, including direct mi
   assert.equal(rover.go('back',30,500),true);assert.equal(rover.advancing,false);rover.stop();
   assert.equal(rover.go('turnLeft',30,500),true);rover.stop();
   assert.equal(rover.grip('gripOpen'),true);
+});
+test('who answers on Port A (26 Nov 2026): one byte read from every address, the ones that acknowledge; every line closed',()=>{
+  const opened=[];
+  class I2C{constructor(o){this.o=o;opened.push(this);}read(n){if(![0x29,0x44,0x70].includes(this.o.address))throw Error('nack');return new ArrayBuffer(n);}close(){this.closed=true;}}
+  assert.deepEqual(scanBus({I2C}),[0x29,0x44,0x70]);
+  assert.equal(opened.length,0x77-0x08+1);assert.ok(opened.every(l=>l.closed));assert.deepEqual(opened[0].o.data===2&&opened[0].o.clock===1,true,'Port A');
+});
+test('a start from still (owner, 27 Nov 2026: «il rover fa solo ronzii»): a short push at KICK.speed, then the move\'s own speed; a move already going, a strong one or no kick given: as it is',()=>{
+  const p=pretend(),rover=createRover({I2C:p.I2C,timer:p.timer,kick:KICK});rover.open();
+  assert.equal(rover.move({z:25},400),true);
+  assert.equal(p.writes.at(-1),hex(motorMessage(wheelSpeeds({z:KICK.speed}))),'the push: the strongest wheel at KICK.speed, the same way');
+  const push=[...p.timers.entries()].find(([,t])=>t.ms===KICK.ms);assert.ok(push,'the push lasts KICK.ms');
+  p.timers.delete(push[0]);push[1].fn();assert.equal(p.writes.at(-1),hex(motorMessage(wheelSpeeds({z:25}))),'then its own speed');
+  const before=p.writes.length;assert.equal(rover.move({z:25},400),true);assert.equal(p.writes.length,before+1,'already turning: no push');assert.equal(p.writes.at(-1),hex(motorMessage(wheelSpeeds({z:25}))));
+  rover.stop();assert.equal(rover.move({y:45},400),true);assert.equal(p.writes.at(-1),hex(motorMessage([45,45,45,45])),'strong enough: no push');
+  rover.stop();assert.equal(rover.move({y:20},400),true);assert.equal(p.writes.at(-1),hex(motorMessage(Array(4).fill(KICK.speed))));
+  rover.stop();assert.equal([...p.timers.values()].some(t=>t.ms===KICK.ms),false,'a stop ends the push too');assert.equal(p.writes.at(-1),'00 00 00 00 00');
+  const plain=pretend(),other=createRover({I2C:plain.I2C,timer:plain.timer});other.open();other.move({z:25},400);assert.equal(plain.writes.at(-1),hex(motorMessage(wheelSpeeds({z:25}))),'no kick given: as it is');
 });

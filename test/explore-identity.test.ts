@@ -4,9 +4,10 @@ import {ExploreIdentity,exploreAsk} from '../src/robot-vision';
 it('uses only a recent locally supplied name and clears uncertain matches',()=>{
   const identity=new ExploreIdentity();
   expect(identity.current(0)).toBe('');
+  // 8 s (29 Nov 2026, was 3 s): the picture arrives a few seconds after the iPhone last saw the face.
   identity.update('Ada',1000);
-  expect(identity.current(3999)).toBe('Ada');
-  expect(identity.current(4001)).toBe('');
+  expect(identity.current(8999)).toBe('Ada');
+  expect(identity.current(9001)).toBe('');
   expect(identity.current(999)).toBe('');
   identity.update(null,2000);
   expect(identity.current(2000)).toBe('');

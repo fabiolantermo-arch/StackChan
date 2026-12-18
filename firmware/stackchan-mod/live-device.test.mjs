@@ -7,27 +7,36 @@ import * as wire from './live-wire.js';
 import * as tracker from './tracker.js';
 const trackerMod=tracker;
 import * as k210mod from './k210.js';
+import * as mimic from './mimic-look.js';
+import * as findMod from './find.js';
+const {FIND}=findMod;
 async function launch({token='test-device-credential-not-a-real-secret',verified=true,extra={},frame,finder,trace}={}){
-  const context=createContext({ArrayBuffer,Uint8Array,DataView,console,Behavior:class {},...(trace?{trace}:{})}),sockets=[],timers=new Map(),inputs=[],outputs=[],calls=[],radios=[];
+  const screens=[];const context=createContext({ArrayBuffer,Uint8Array,DataView,console,Behavior:class {},...(trace?{trace}:{})}),sockets=[],timers=new Map(),inputs=[],outputs=[],calls=[],radios=[];
   let tick=1000,number=0;
   class Socket{static handshake=2;static receive=3;static disconnect=-1;constructor(options){this.options=options;this.sent=[];sockets.push(this);}write(value){this.sent.push(value);}close(){this.closed=true;}}
   class Input{constructor(options){this.options=options;this.sampleRate=16000;this.channels=1;this.bitsPerSample=16;inputs.push(this);}read(...size){assert.equal(size.length,0,'the microphone is read without a size: what is there');if(this.fail)throw Error(this.fail);if(!this.available)return undefined;const data=new ArrayBuffer(this.available);this.available=0;return data;}start(){this.started=true;}close(){this.closed=true;}}
   class Output{constructor(options){this.options=options;outputs.push(this);}write(bytes){if(this.fail)throw Error(this.fail);calls.push(['speaker',bytes.byteLength]);}start(){this.started=true;}close(){this.closed=true;}}
-  class Port{constructor(_,options){this.behavior=new options.Behavior();}invalidate(){}}
+  class Port{constructor(_,options){this.behavior=new options.Behavior();this.invalidated=[];}invalidate(...area){this.invalidated.push(area);}}
   class Bitmap{static RGB565LE=1;static RGB565BE=2;constructor(width,height,format,pixels){Object.assign(this,{width,height,format,pixels});}}
   const fake=exports=>new SyntheticModule(Object.keys(exports),function(){for(const [key,value]of Object.entries(exports))this.setExport(key,value);},{context});
-  const modules={modules:{default:{has:name=>name==='robottino-face-finder'&&!!finder,importNow:()=>finder}},'robottino-socket':{Client:Socket,lowLatency(){const lease={open:true,close(){lease.open=false;}};radios.push(lease);return lease;}},preference:{default:{get(_domain,key){return key==='deviceToken'?token:verified;}}},timer:{default:{repeat(fn,delay){const id=++number;timers.set(id,{fn,delay});return id;},set(fn,delay){const id=++number;timers.set(id,{fn:()=>{timers.delete(id);fn();},delay,once:true});return id;},clear(id){timers.delete(id);}}},time:{default:{get ticks(){return tick;},delta(start){return tick-start;}}},'embedded:io/audio/in':{default:Input},'embedded:io/audio/out':{default:Output},'piu/MC':{Container:class {}},'runtime-bitmap-port':{default:Port},'mc/config':{default:{format:'RGB565BE'}},'commodetto/Bitmap':{default:Bitmap},'robottino-live-wire':wire,'robottino-tracker':tracker,'robottino-k210':k210mod};
+  const modules={modules:{default:{has:name=>name==='robottino-face-finder'&&!!finder,importNow:()=>finder}},'robottino-socket':{Client:Socket,lowLatency(){const lease={open:true,close(){lease.open=false;}};radios.push(lease);return lease;}},preference:{default:{get(_domain,key){return key==='deviceToken'?token:verified;}}},timer:{default:{repeat(fn,delay){const id=++number;timers.set(id,{fn,delay});return id;},set(fn,delay){const id=++number;timers.set(id,{fn:()=>{timers.delete(id);fn();},delay,once:true});return id;},clear(id){timers.delete(id);}}},time:{default:{get ticks(){return tick;},delta(start){return tick-start;}}},'embedded:io/audio/in':{default:Input},'embedded:io/audio/out':{default:Output},'piu/MC':{Container:class {constructor(_,options){Object.assign(this,options);}},Style:class {constructor(options){Object.assign(this,options);}}},'runtime-bitmap-port':{default:Port},'mc/config':{default:{format:'RGB565BE'}},'commodetto/Bitmap':{default:Bitmap},'robottino-live-wire':wire,'robottino-tracker':tracker,'robottino-k210':k210mod,'robottino-mimic-look':mimic,'robottino-find':findMod};
   const source=new SourceTextModule(await readFile(new URL('./live-device.js',import.meta.url),'utf8'),{context});await source.link(name=>fake(modules[name]));await source.evaluate();
-  const robot={face:{setMouthOpen(value){calls.push(["mouth",value]);},setEyeOpen(){},setEmotion(){}},ui:{showBalloon(){},showFace(){calls.push(['face']);},setMain(){calls.push(['screen']);}},connectivity:{network:{ready:Promise.resolve()}},camera:{capture:async()=>frame?frame():({width:2,height:2,imageType:'rgb565le',buffer:new ArrayBuffer(8),close(){calls.push(['frame.closed']);}}),start(options){calls.push(['camera.start',options]);},stop(){calls.push(['camera.stop']);}},audio:{acquireExclusive(){calls.push(['audio.reserve']);return()=>calls.push(['audio.release']);}}};
+  const robot={face:{setMouthOpen(value){calls.push(["mouth",value]);},setEyeOpen(){},setEmotion(){}},ui:{showBalloon(){},showFace(){calls.push(['face']);},setMain(main){calls.push(['screen']);screens.push(main);}},connectivity:{network:{ready:Promise.resolve()}},camera:{capture:async()=>frame?frame():({width:2,height:2,imageType:'rgb565le',buffer:new ArrayBuffer(8),close(){calls.push(['frame.closed']);}}),start(options){calls.push(['camera.start',options]);},stop(){calls.push(['camera.stop']);}},audio:{acquireExclusive(){calls.push(['audio.reserve']);return()=>calls.push(['audio.release']);}}};
   const hooks={connected(){calls.push(['connected']);},disconnected(){calls.push(['disconnected']);},stop(){calls.push(['stop']);},motionEnabled:()=>true,motion:async value=>calls.push(['motion',value]),...extra};
   const live=source.namespace.createLiveDevice(robot,hooks);await live.connect();const socket=sockets[0];if(socket)socket.callback(Socket.handshake);
   const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};
   async function command(action,values={}){const id=String(++number);socket.callback(Socket.receive,JSON.stringify({type:'command',id,action,...values}));await flush();return socket.sent.filter(value=>typeof value==='string').map(JSON.parse).find(value=>value.id===id);}
-  return{live,socket,timers,calls,inputs,outputs,radios,command,flush,tick(value){tick=value;},media(buffer){socket.callback(Socket.receive,buffer);},disconnect(){socket.callback(Socket.disconnect);}};
+  return{live,socket,timers,calls,screens,inputs,outputs,radios,command,flush,tick(value){tick=value;},media(buffer){socket.callback(Socket.receive,buffer);},disconnect(){socket.callback(Socket.disconnect);}};
 }
 test('SDK adapter stays inactive without credentials and rejects unverified hardware',async()=>{
   const missing=await launch({token:''});assert.equal(missing.socket,undefined);assert.equal(missing.inputs.length,0);
   const h=await launch({verified:false});assert.equal((await h.command('camera.start')).ok,false);assert.equal((await h.command('call.start')).ok,false);assert.equal((await h.command('screen.start')).ok,false);assert.equal(h.inputs.length,0);h.live.close();
+});
+test('a search going (29 Nov 2026, «è girato verso la bottiglia ma non l\'ha vista»): the iPhone\'s video waits, and its stop leaves a picture\'s own camera alone',async()=>{
+  let held=true;const h=await launch({extra:{cameraHeld:()=>held}});
+  const refused=await h.command('camera.start');assert.equal(refused.ok,false,'refused (camera_busy)');
+  assert.ok(!h.calls.some(([name])=>name==='camera.start'),'the camera was not switched');
+  held=false;assert.equal((await h.command('camera.start')).ok,true,'after the search it starts as before');h.live.close();
 });
 test('SDK adapter streams camera, plays images, calls both ways and releases drivers on close',async()=>{
   const h=await launch();assert.equal(h.socket.options.Socket,undefined);assert.equal(h.inputs.length,0);
@@ -338,11 +347,11 @@ test('«cos’è questo?»: one colour picture leaves piece by piece for the con
   let result;const done=h.live.snapshot(piece=>{if(!room)return false;got.push(piece);return true;}).then(ok=>{result=ok;});
   await h.flush();assert.equal(count('camera.start'),1,'the camera was off: switched on for the picture');
   await pump();assert.equal(frames.length,0,'the exposure settles first');
-  h.tick(2000);await pump();assert.equal(frames.length,1);
+  h.tick(2000);await pump();assert.equal(frames.length,4,'four asked at once (29 Nov 2026)');assert.ok(frames.slice(0,3).every(f=>f.closed),'the frames the camera held go back unused');
   await pump();assert.equal(got.length,1,'one piece per turn');
   room=false;await pump();await pump();assert.equal(got.length,1,'no room in the conversation: the piece waits');
-  room=true;for(let i=0;i<9;i++)await pump();assert.equal(got.length,10);assert.equal(result,undefined);assert.equal(frames[0].closed,undefined,'the frame stays until the last piece has gone');
-  await pump();await done;assert.equal(result,true);assert.equal(frames[0].closed,true);assert.equal(count('camera.stop'),1,'and the camera is switched off again');
+  room=true;for(let i=0;i<9;i++)await pump();assert.equal(got.length,10);assert.equal(result,undefined);assert.equal(frames[3].closed,undefined,'the frame stays until the last piece has gone');
+  await pump();await done;assert.equal(result,true);assert.equal(frames[3].closed,true);assert.equal(count('camera.stop'),1,'and the camera is switched off again');
   assert.deepEqual([...got[0].subarray(0,10)],[0x52,0x49,0x4d,0x47,0,10,160,0,120,0]);assert.equal(got[9][4],9);assert.equal(got.reduce((sum,piece)=>sum+piece.length-10,0),38400);
   assert.ok(!h.socket.sent.some(value=>value instanceof ArrayBuffer),'nothing of it goes to the iPhone');
   // With the video already on, the next frame is used and the camera stays on; a picture that cannot leave ends in 7 s.
@@ -352,9 +361,53 @@ test('«cos’è questo?»: one colour picture leaves piece by piece for the con
   assert.equal(second,undefined);h.tick(3000+8000);await pump();await again;assert.equal(second,false,'given up');
   assert.equal(count('camera.start'),starts);assert.equal(count('camera.stop'),stops,'the video’s camera is left on');
   let third;const last=h.live.snapshot(()=>{throw Error('closed');}).then(ok=>{third=ok;});await h.flush();
-  for(let i=0;i<4&&third===undefined;i++){h.tick(12000+i*400);await pump();}
+  for(let i=0;i<8&&third===undefined;i++){h.tick(12000+i*400);await pump();}
   await last;assert.equal(third,false,'a closed conversation ends the picture');
   h.live.close();
+});
+
+test('the picture goes as a JPEG when the host can make one (29 Nov 2026, «Non mi risponde neanche più»): a few KB in one piece, the camera frame given back at once; a failed JPEG sends the rows as before',async()=>{
+  const frames=[];const frame=()=>{const f={width:160,height:120,imageType:'rgb565le',buffer:new ArrayBuffer(38400),close(){f.closed=true;}};frames.push(f);return f;};
+  const made=[],lines=[];const finder=jpegHost([3500,-3],made);
+  const h=await launch({frame,finder,trace:line=>lines.push(line)});
+  try{
+    const pump=async()=>{for(const timer of [...h.timers.values()])if(timer.delay===25)timer.fn();await h.flush();};
+    const got=[];let result;const done=h.live.snapshot(piece=>{got.push(piece);return true;},true).then(ok=>{result=ok;});
+    await h.flush();h.tick(2000);await pump();
+    assert.equal(frames.length,4);assert.equal(made.length,1,'only the frame used is compressed');assert.deepEqual(made[0],{width:160,height:120,quality:80,head:10,bytes:38400});
+    assert.equal(frames[3].closed,true,'the frame goes back at once');
+    for(let i=0;i<3;i++)await pump();await done;
+    assert.equal(result,true);assert.equal(got.length,1,'one piece');
+    assert.deepEqual([...got[0].subarray(0,12)],[0x52,0x4a,0x50,0x47,0,1,160,0,120,0,0xff,0xd8]);assert.equal(got[0].length,3510);
+    assert.ok(h.live.takePhoto(),'the copy for the screen is kept from the frame, before it went back');
+    assert.ok(lines.some(line=>/picture jpeg 3500 bytes/.test(line)),lines.join(''));
+    // The compressor fails: the rows go, as before.
+    const rows=[];let second;const again=h.live.snapshot(piece=>{rows.push(piece);return true;}).then(ok=>{second=ok;});
+    await h.flush();h.tick(4000);for(let i=0;i<16;i++)await pump();await again;
+    assert.equal(second,true);assert.equal(rows.length,10);assert.deepEqual([...rows[0].subarray(0,4)],[0x52,0x49,0x4d,0x47]);
+    assert.ok(lines.some(line=>/picture jpeg failed -3/.test(line)));
+  }finally{h.live.close();}
+});
+
+test('the photo waits for the head at rest, then for a frame taken after it (29 Nov 2026, the photo of the thing found: «però è tutta sfocata, probabilmente l’ha fatta mentre si girava»); the four frames asked at once («ci ha messo un po’ di tempo»)',async()=>{
+  let settled=false,missing=0;const frames=[];
+  const frame=()=>{if(missing>0){missing--;return undefined;}const f={width:160,height:120,imageType:'rgb565le',buffer:new ArrayBuffer(38400),close(){f.closed=true;}};frames.push(f);return f;};
+  const h=await launch({frame,extra:{headSettled:()=>typeof settled==='function'?settled():settled,headMoving:()=>false}});
+  try{
+    const pump=async()=>{for(const timer of [...h.timers.values()])if(timer.delay===25)timer.fn();await h.flush();};
+    const got=[],taken=[];let result;const done=h.live.snapshot(piece=>{got.push(piece);return true;},false,()=>taken.push(got.length)).then(ok=>{result=ok;});
+    await h.flush();h.tick(2000);
+    for(let i=0;i<5;i++)await pump();assert.equal(frames.length,0,'the reckoned move is over (headMoving false), the head not yet at rest: no capture');
+    // At rest when asked, moving again when they come: all four go back, and four again at the next turn.
+    const answers=[true,false];settled=()=>answers.length?answers.shift():true;
+    await pump();assert.equal(frames.length,4);assert.ok(frames.every(f=>f.closed),'a head that moved meanwhile: none used');
+    // One of the four finds no frame in time: the last that came may be old, so none is used.
+    missing=1;await pump();assert.equal(frames.length,7);assert.ok(frames.every(f=>f.closed));
+    await pump();assert.equal(frames.length,11,'all four asked in the same turn');
+    assert.ok(frames.slice(7,10).every(f=>f.closed),'the three that came first go back');assert.equal(frames[10].closed,undefined,'the last one is the photo');
+    assert.deepEqual(taken,[0],'taken once, as soon as the frame is in hand, before its pieces go (find.js taken)');
+    for(let i=0;i<12&&result===undefined;i++)await pump();await done;assert.equal(result,true);assert.equal(got.length,10);assert.equal(frames[10].closed,true);
+  }finally{h.live.close();}
 });
 
 test('while Robottino talks following sends no image; it goes on when the robot listens again (11 Nov 2026)',async()=>{
@@ -450,10 +503,10 @@ test('how long nobody has been seen: from the last face, or from when the camera
   await h.live.self(false);assert.equal(h.live.selfAloneMs,0);
 });
 test('following with the K210 on the head (23 Nov 2026, «l\'inseguimento facciamolo con la nuova camera»): its faces aim the head, each picture once and only with the head still; the camera\'s own search does not run',async()=>{
-  let pose={y:0,p:-.4},settled=true,k210={seq:1,faces:1,x:.25,y:.5,w:.1,h:.1,score:.8,ms:69};const aims=[];
+  let pose={y:0,p:-.4},settled=true,k210={seq:1,faces:1,x:.25,y:.5,w:.1,h:.1,score:.8,ms:69},recent=false;const aims=[];
   const finder=fakeFinder([{x:120,y:30,size:40,score:20}]);
   const h=await launch({finder,frame:()=>({width:160,height:120,imageType:'rgb565le',buffer:new ArrayBuffer(160*120*2),close(){}}),
-    extra:{headPose:()=>pose,aim(value){aims.push(JSON.parse(JSON.stringify(value)));return true;},headSettled:()=>settled,k210:()=>k210}});
+    extra:{headPose:()=>pose,aim(value){aims.push(JSON.parse(JSON.stringify(value)));return true;},headSettled:()=>settled,k210:()=>k210,k210Recent:()=>recent}});
   const turn=async(at)=>{if(at)h.tick(at);for(const timer of h.timers.values())if(timer.delay===25)timer.fn();await h.flush();};
   await h.live.self(true);await turn(1100);
   assert.equal(aims.length,1);assert.equal(finder.calls.length,0,'the robot camera\'s search does not run');
@@ -463,7 +516,10 @@ test('following with the K210 on the head (23 Nov 2026, «l\'inseguimento faccia
   await turn(1130);assert.equal(aims.length,1,'the same picture: once');
   k210={...k210,seq:2};settled=false;await turn(1160);assert.equal(aims.length,1,'the head on its way: that picture is not used');
   settled=true;k210={...k210,seq:3,x:.5};await turn(1190);assert.equal(aims.length,2,'a new picture with the head still');
-  k210=undefined;await turn(1220);assert.equal(finder.calls.length,1,'no K210: the robot camera searches again');
+  // Late, not gone (29 Nov 2026: the robot camera's search held the robot up to 1.8 s and the conversation lost its
+  // sound): the head waits for the K210's next picture.
+  k210=undefined;recent=true;await turn(1220);await turn(1250);assert.equal(finder.calls.length,0,'the K210 seen a moment ago: no search of the robot camera');assert.equal(aims.length,2);
+  recent=false;await turn(1280);assert.equal(finder.calls.length,1,'no K210: the robot camera searches again');
   h.live.close();
 });
 test('a voice while nobody is in sight: the time alone starts again and the look around goes first to the side of the voice (14 Nov 2026)',async()=>{
@@ -671,7 +727,7 @@ test.skip('SWITCHED OFF (SELF_FAR: worse on the robot, 13 Nov 2026 23:00; the st
   await h.live.self(false);
 });
 
-test('in a conversation the voice comes first: a frame every 0.8 s while Robottino talks, every 0.25 s while it listens, a slow look around (14 Nov 2026)',async()=>{
+test('in a conversation the voice comes first: no frame while Robottino talks (29 Nov 2026; one every 0.8 s since 14 Nov), every 0.25 s while it listens, a slow look around (14 Nov 2026)',async()=>{
   // First conversation with the neural detector at full pace (13 Nov): the speaker ran dry for up to 1.6 s and the internal
   // RAM went to 0 KB; then no frame at all while talking and one every 0.5 s: «non mi sta seguendo» (14 Nov, with the
   // internal RAM doubled). The frames are paced, never one after the other as at rest.
@@ -682,7 +738,9 @@ test('in a conversation the voice comes first: a frame every 0.8 s while Robotti
     extra:{headPose:()=>({y:0,p:-.3}),headMoving:()=>false,conversation:()=>talking,speaking:()=>speaking,aim(value){aims.push(value);return true;},look(value){aims.push(value);return true;}}});
   const run=async(from,to)=>{for(let at=from;at<to;at+=25){h.tick(at);for(const timer of h.timers.values())if(timer.delay===25)timer.fn();await h.flush();}};
   await h.live.self(true);await run(1100,2100);const idle=captures;assert.ok(idle>=10,`with no conversation the frames are searched one after the other: ${idle} in a second`);
-  talking=true;speaking=true;await run(2100,4100);assert.ok(captures-idle>=2&&captures-idle<=3,`Robottino talks: a frame every 0.8 s (${captures-idle} in 2 s; 0.4 s until 14 Nov 2026, 20:01: «la voce sta andando un po' a scatti»)`);
+  // Robottino talks: no frame at all (29 Nov 2026, «la voce va a scatti», «la bocca anche va a scatti»: one every 0.8 s
+  // and the head following it kept the speaker waiting up to 1.3 s; the head stays still meanwhile, mod.js aim).
+  talking=true;speaking=true;await run(2100,4100);assert.equal(captures-idle,0,`Robottino talks: no frame (${captures-idle} in 2 s)`);
   speaking=false;const before=captures;await run(4100,7100);assert.ok(captures-before>=10&&captures-before<=13,`listening: one frame every quarter of a second (${captures-before} in 3 s)`);
   const moved=aims.length;await run(7100,16000);assert.ok(aims.length-moved>=2&&aims.length-moved<=4,`its small moves are slow, one every 2.5 s (${aims.length-moved} in 9 s)`);
   assert.ok(sizes.every(([w,h])=>w===96&&h===72),'and the detector stays at its quick size');
@@ -970,16 +1028,69 @@ test('an in-progress snapshot survives a ten-second speech pause and resumes its
   let result;const done=h.live.snapshot(piece=>{got.push(piece);return true;}).then(value=>{result=value;});
   await h.flush();h.tick(2000);await pump();await pump();assert.equal(got.length,1);
   paused=true;for(let t=3000;t<=12000;t+=1000){h.tick(t);await pump();}
-  assert.equal(result,undefined);assert.equal(got.length,1);assert.equal(frames[0].closed,undefined);
+  assert.equal(result,undefined);assert.equal(got.length,1);assert.equal(frames[3].closed,undefined);
   paused=false;for(let i=0;i<15&&result===undefined;i++){h.tick(12025+i*25);await pump();}
-  await done;assert.equal(result,true);assert.equal(got.length,10);assert.equal(frames[0].closed,true);h.live.close();
+  await done;assert.equal(result,true);assert.equal(got.length,10);assert.equal(frames[3].closed,true);h.live.close();
 });
 
+test('«cerca la tazza» (28 Nov 2026): a picture kept for the screen, then shown twice as large, a band at a time, and taken away',async()=>{
+  const frames=[];
+  // Like the robot's camera frame (29 Nov 2026): the driver's buffer has no slice() (DisposableHostBuffer).
+  const hostBuffer=()=>{const buffer=new Uint8Array(38400).fill(7).buffer;Object.defineProperty(buffer,'slice',{value:undefined});return buffer;};
+  const h=await launch({frame:()=>{const f={width:160,height:120,imageType:'rgb565le',buffer:hostBuffer(),close(){f.closed=true;}};frames.push(f);return f;}});
+  const pump=async()=>{for(const timer of [...h.timers.values()])if(timer.delay===25)timer.fn();await h.flush();};
+  const done=h.live.snapshot(()=>true,true);await h.flush();h.tick(2000);for(let i=0;i<15;i++){h.tick(2025+i*25);await pump();}
+  assert.equal(await done,true);assert.equal(frames[0].closed,true,'the camera\'s frame goes back');
+  const photo=h.live.takePhoto();assert.deepEqual([photo.width,photo.height,photo.pixels.byteLength],[160,120,38400]);assert.equal(h.live.takePhoto(),undefined,'taken once');
+  const before=h.calls.length;assert.equal(h.live.showPhoto(photo),true);assert.deepEqual(h.calls.slice(before),[['screen']]);
+  const bands=()=>[...h.timers.values()].find(timer=>timer.delay===60),port=h.screens.at(-1).contents[0];assert.ok(bands(),'one band every 60 ms');
+  const paint=(...area)=>{const ops=[];port.behavior.onDraw({fillColor:(_,...box)=>ops.push(['black',...box]),drawBitmap:(band,x,y)=>ops.push(['band',x,y,band.height])},...area);return ops;};
+  bands().fn();assert.equal(port.invalidated.length,0,'no band before the screen is drawn the first time');
+  assert.deepEqual(paint(0,0,320,240),[['black',0,0,320,240]]);
+  bands().fn();bands().fn();assert.deepEqual(port.invalidated,[[0,0,320,24]],'the next band only once this one is on the screen');
+  assert.deepEqual(paint(0,0,320,24),[['black',0,0,320,24],['band',0,0,24]],'black only where asked, then the band');
+  for(let i=1;i<10;i++){bands().fn();paint(...port.invalidated.at(-1));}
+  assert.deepEqual(port.invalidated.map(area=>area[1]),[0,24,48,72,96,120,144,168,192,216]);
+  bands().fn();assert.equal(bands(),undefined,'all ten bands drawn: the timer ends');
+  // Third review (28 Nov 2026): the screen drawn again whole loses the photo; the bands begin again, one at a time.
+  assert.deepEqual(paint(0,0,320,240),[['black',0,0,320,240],['band',0,216,24]]);
+  assert.ok(bands(),'the bands again');bands().fn();assert.deepEqual(port.invalidated.at(-1),[0,0,320,24]);
+  // The description under the photo (owner, 28 Nov 2026: «Ogni foto deve avere la descrizione in basso»): a dark band
+  // over the bottom and white lines in the middle, drawn with every band; the photo stays if it cannot be written.
+  // «Il testo deve stare dentro lo schermo»: 16 pixels from the sides, whole; one line when it fits, else two.
+  const write=caption=>{
+    h.live.hidePhoto();assert.equal(h.live.showPhoto(photo,caption),true);
+    const titled=h.screens.at(-1).contents[0],ops=[];
+    titled.behavior.onDraw({fillColor:(color,...box)=>ops.push(['fill',color,...box]),drawBitmap(){},measureString:text=>({width:text.length*12,height:32}),drawString:(text,style,color,x,y)=>ops.push(['text',text,style.font,color,x,y])},0,0,320,240);
+    const texts=ops.filter(op=>op[0]==='text');
+    for(const [,text,font,color,x,y] of texts){assert.equal(font,'OpenSans-Regular-24');assert.equal(color,'#ffffff');assert.equal(x,(320-text.length*12)>>1,'in the middle');assert.ok(x>=16&&x+text.length*12<=304,`inside the screen: ${text}`);assert.ok(y>=0&&y+32<=240);}
+    assert.equal(texts.map(op=>op[1]).join(' '),caption,'the whole description, never cut');
+    return {band:ops.filter(op=>op[0]==='fill'&&op[1]!=='#000000'),lines:texts.length};
+  };
+  assert.deepEqual(write('Tazza sulla scrivania'),{band:[['fill','#000000b0',0,200,320,40]],lines:1},'one line of 32 at the bottom');
+  assert.deepEqual(write('Tazza bianca col caffè sul'),{band:[['fill','#000000b0',0,168,320,72]],lines:2},'too wide for one line: two');
+  h.live.hidePhoto();assert.equal(h.live.showPhoto(photo,'Tazza'),true);
+  const broken=h.screens.at(-1).contents[0];assert.doesNotThrow(()=>broken.behavior.onDraw({fillColor(){},drawBitmap(){},measureString(){throw Error('no font');},drawString(){}},0,0,320,240));
+  h.live.hidePhoto();assert.deepEqual(h.calls.at(-1),['face'],'the face again');
+  assert.equal(h.live.showPhoto(undefined),false);
+  // A kept picture whose pieces cannot go (no room on the connection for 7 s): the copy goes away with it.
+  const stuck=h.live.snapshot(()=>false,true);await h.flush();h.tick(3000);
+  for(let t=3025;t<=11000;t+=25){h.tick(t);await pump();}
+  assert.equal(await stuck,false);assert.equal(h.live.takePhoto(),undefined,'no 38 KB left behind');
+  // No room for the copy: the picture still goes (the check is answered), only no photo for the screen.
+  const slice=Uint8Array.prototype.slice;Uint8Array.prototype.slice=function(){throw Error('memory');};
+  let roomless;try{roomless=h.live.snapshot(()=>true,true);await h.flush();h.tick(12000);for(let t=12025;t<=12400;t+=25){h.tick(t);await pump();}}finally{Uint8Array.prototype.slice=slice;}
+  for(let t=12425;t<=12800;t+=25){h.tick(t);await pump();}
+  assert.equal(await roomless,true,'the picture went');assert.equal(h.live.takePhoto(),undefined,'no copy');
+  // The device closed with the photo on the screen (a Live link made again): the face comes back with it.
+  assert.equal(h.live.showPhoto(photo),true);const shown=h.calls.length;h.live.close();
+  assert.deepEqual(h.calls.slice(shown).filter(c=>c[0]==='face'),[['face']],'closing takes the photo away');
+});
 test('a snapshot paused indefinitely releases its frame at the absolute resource deadline',async()=>{
   let paused=false;const frames=[];
   const h=await launch({extra:{mediaPaused:()=>paused},frame:()=>{const f={width:160,height:120,imageType:'rgb565le',buffer:new ArrayBuffer(38400),close(){f.closed=true;}};frames.push(f);return f;}});
   const pump=async()=>{for(const timer of [...h.timers.values()])if(timer.delay===25)timer.fn();await h.flush();};
   const done=h.live.snapshot(()=>true);await h.flush();h.tick(2000);await pump();await pump();
-  assert.equal(frames.length,1);paused=true;h.tick(31001);await pump();
-  assert.equal(await done,false);assert.equal(frames[0].closed,true);h.live.close();
+  assert.equal(frames.length,4);paused=true;h.tick(31001);await pump();
+  assert.equal(await done,false);assert.equal(frames[3].closed,true);h.live.close();
 });

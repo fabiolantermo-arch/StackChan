@@ -10,7 +10,7 @@ import {climate} from './robot-wire';
 // for the greeting (Open-Meteo, from the approximate place of the robot's connection) and the voice tags that the
 // robot's face follows.
 
-export const ROBOT_TOOL_NAMES=['muovi_testa','cambia_faccia','balla','guarda','timer','promemoria','muovi_rover'] as const;
+export const ROBOT_TOOL_NAMES=['muovi_testa','cambia_faccia','balla','guarda','timer','promemoria','muovi_rover','cerca_oggetto'] as const;
 export type RobotToolName=typeof ROBOT_TOOL_NAMES[number];
 const HEAD:Record<string,string>={destra:'right',sinistra:'left',su:'up',giu:'down','giù':'down',avanti:'center',centro:'center',scuoti:'shake',annuisci:'nod'};
 const FACE:Record<string,string>={felice:'happy',triste:'sad',arrabbiata:'angry',normale:'normal'};
@@ -24,6 +24,7 @@ export const ROVER_SECONDS={min:0.3,max:3,default:1};
 export const TIMER_SECONDS={min:10,max:6*3600};
 export const REMINDER_LIMITS={text:60,days:30,count:8,lateMs:6*3600000};
 // The text of a reminder, a timer's label: letters, digits, spaces and plain punctuation, nothing else.
+import {cleanObject} from './robot-find';
 export const cleanText=(value:unknown,max:number)=>String(value??'').replace(/[^\p{L}\p{N} .,:;!?'’()\/-]/gu,' ').replace(/\s+/g,' ').trim().slice(0,max);
 
 // Epoch milliseconds of an Italian local date and time ("2026-11-15", "09:00"), or null. Italian time is UTC+1, +2
@@ -53,7 +54,7 @@ export function spokenWhen(at:number,now=Date.now()){
   return `${name} alle ${clock}`;
 }
 
-export type RobotCommand={tool:'head';direction:string;full:boolean}|{tool:'face';expression:string}|{tool:'dance'}|{tool:'see'}|{tool:'rover';move:string;ms:number}
+export type RobotCommand={tool:'head';direction:string;full:boolean}|{tool:'face';expression:string}|{tool:'dance'}|{tool:'see'}|{tool:'rover';move:string;ms:number}|{tool:'find';object:string}
   |{tool:'timer';action:'set';seconds:number;label:string}|{tool:'timer';action:'cancel'|'status'}
   |{tool:'reminder';action:'add';at:number;text:string}|{tool:'reminder';action:'cancel';at:number};
 // The agent's request, checked: the robot's command, or an error to tell the agent (in Italian, for it to say).
@@ -79,6 +80,8 @@ export function robotCommand(name:unknown,parameters:unknown,now=Date.now()):{co
       return {command:{tool:'rover',move,ms:Math.round(Math.max(ROVER_SECONDS.min,Math.min(ROVER_SECONDS.max,seconds))*1000)}};
     }
     case 'guarda':return {command:{tool:'see'}};
+    // «Cerca la tazza» (robot-find.ts, 28 Nov 2026): the robot starts looking; the end comes later as a message.
+    case 'cerca_oggetto':{const object=cleanObject(p.oggetto);return object?{command:{tool:'find',object}}:{error:'Manca la cosa da cercare: chiedi all’utente che cosa cercare.'};}
     case 'timer':{
       const action=String(p.azione??'imposta');
       if(action==='annulla')return {command:{tool:'timer',action:'cancel'}};
@@ -110,10 +113,11 @@ const REFUSED:Record<string,string>={
   remote:'Il robot è comandato dall’iPhone in questo momento: non si è mosso.',power:'Il robot si sta spegnendo.',
   unverified:'La testa del robot non è ancora calibrata: non si è mosso.',camera:'La fotocamera non è disponibile: non ho visto niente.',
   clock:'L’orologio del robot non è ancora pronto: promemoria non salvato.',full:'Il robot ha già 8 promemoria: prima cancellane uno.',
-  missing:'Non c’è un promemoria a quell’ora.',closed:'Il robot non è pronto.',timeout:'Il robot non ha risposto in tempo: non so se l’ha fatto.',
+  missing:'Non c’è un promemoria a quell’ora.',busy:'Il robot sta già facendo un’altra cosa (un’esplorazione, la Forza o una ricerca): ora non può farlo.',closed:'Il robot non è pronto.',timeout:'Il robot non ha risposto in tempo: non so se l’ha fatto.',
   head_not_level:'La testa non guarda davanti o il sensore non ha ancora una lettura aggiornata: le ruote restano ferme.',
   no_rover:'Il rover non è collegato o è spento: non si è mosso.',lifted:'Il robot è sollevato o è appena stato mosso: le ruote restano ferme.',obstacle:'C’è un ostacolo davanti al rover: non è andato avanti.',rover_error:'Il rover non ha risposto: le ruote potrebbero non essersi fermate.',
-  stopped_obstacle:'Il rover si è fermato prima: c’è un ostacolo davanti.',obstacle_sensor:'Il sensore di ostacoli non risponde: per sicurezza il rover non va avanti.'
+  stopped_obstacle:'Il rover si è fermato prima: c’è un ostacolo davanti.',obstacle_sensor:'Il sensore di ostacoli non risponde: per sicurezza il rover non va avanti.',
+  exploring:'Il robot sta esplorando e muove le ruote da solo: il rover non è stato mosso, l’esplorazione continua. Non dire che si è fermata.'
 };
 export function toolResultText(command:RobotCommand,answer:{ok?:unknown;code?:unknown;text?:unknown},now=Date.now()):{text:string;error:boolean}{
   const line=cleanText(answer.text,160);
@@ -123,6 +127,7 @@ export function toolResultText(command:RobotCommand,answer:{ok?:unknown;code?:un
     case 'face':return {text:'Fatto: il viso del robot è cambiato.',error:false};
     case 'dance':return {text:'Fatto: il robot ha ballato.',error:false};
     case 'see':return {text:'Foto scattata.',error:false};
+    case 'find':return {text:'Il robot ha cominciato a cercare «'+command.object+'»: di’ solo «Lo cerco!», «La cerco!», «Li cerco!» o «Le cerco!», accordato alla cosa, e aspetta il messaggio che comincia con «(Ricerca finita».',error:false};
     case 'rover':return {text:command.move==='stop'?'Fatto: il rover è fermo.':command.move==='gripOpen'?'Fatto: la pinza è aperta.':command.move==='gripClose'?'Fatto: la pinza è chiusa.':command.move==='gripHalf'?'Fatto: la pinza è chiusa a metà.':'Fatto: il rover si è mosso ed è di nuovo fermo.',error:false};
     case 'timer':return {text:line||'Fatto.',error:false};
     case 'reminder':return {text:command.action==='add'?`Promemoria salvato sul robot per ${spokenWhen(command.at,now)}: ${command.text}.`:`Promemoria di ${spokenWhen(command.at,now)} cancellato.`,error:false};
@@ -217,11 +222,13 @@ export const ROBOT_TOOL_CONFIGS=[
   {name:'promemoria',description:'Promemoria a un orario preciso, ora italiana («domani alle 9», «alle 15:30»): il robot lo tiene anche se si spegne e al momento suona e lo mostra. Anche per cancellarne uno. La data di oggi è nel contesto.',
     parameters:{type:'object',required:['azione','data','ora'],properties:{azione:param('string','aggiungi o cancella.',{enum:['aggiungi','cancella']}),data:param('string','Giorno, come 2026-11-15.'),ora:param('string','Ora italiana a 24 ore, come 09:00.'),testo:param('string','Che cosa ricordare, poche parole (per aggiungi).')}},timeout:10},
   {name:'muovi_rover',description:'Muove il rover con le ruote su cui sta il robot: avanti (verso l’utente), indietro, di lato, gira sul posto, oppure lo ferma; apre e chiude la pinza del rover. Destra e sinistra sono quelle dell’utente che guarda il robot. Usalo, quando il rover è collegato, se l’utente ti chiede di andare avanti o indietro, a destra o a sinistra, di venire, spostarti, girarti o fermarti senza parlare di testa o di guardare, e se ti chiede di aprire o chiudere la pinza, di afferrare o di mollare qualcosa. La pinza non sente l’oggetto: chiudi_pinza la chiude tutta, chiudi_pinza_poco a metà («chiudi poco», «un po’», «piano», o un oggetto grosso).',
-    parameters:{type:'object',required:['movimento'],properties:{movimento:param('string','avanti, indietro, destra, sinistra, gira_destra, gira_sinistra, fermati, apri_pinza, chiudi_pinza (tutta) o chiudi_pinza_poco (a metà).',{enum:['avanti','indietro','destra','sinistra','gira_destra','gira_sinistra','fermati','apri_pinza','chiudi_pinza','chiudi_pinza_poco']}),secondi:param('number','Quanto dura, da 0.3 a 3 secondi (1 se l’utente non lo dice). Non serve per fermati e per la pinza.')}},timeout:10}
+    parameters:{type:'object',required:['movimento'],properties:{movimento:param('string','avanti, indietro, destra, sinistra, gira_destra, gira_sinistra, fermati, apri_pinza, chiudi_pinza (tutta) o chiudi_pinza_poco (a metà).',{enum:['avanti','indietro','destra','sinistra','gira_destra','gira_sinistra','fermati','apri_pinza','chiudi_pinza','chiudi_pinza_poco']}),secondi:param('number','Quanto dura, da 0.3 a 3 secondi (1 se l’utente non lo dice). Non serve per fermati e per la pinza.')}},timeout:10},
+  {name:'cerca_oggetto',description:'Il robot cerca una cosa nella stanza: gira la testa e, se non la vede davanti, si gira da solo anche con tutto il corpo (non muoverlo tu); quando la trova si gira verso l’utente e mostra la foto a tutto schermo. Usalo quando l’utente ti chiede di cercare o trovare una cosa («trova la tazza», «dov’è il telefono?»). Non per cercare informazioni sul web. Il risultato arriva dopo, in un messaggio che comincia con «(Ricerca finita».',
+    parameters:{type:'object',required:['oggetto'],properties:{oggetto:param('string','La cosa da cercare, in italiano, poche parole (per esempio «tazza rossa»).')}},timeout:10}
 ] as const;
 
 // For robot calls with these tools: how to use them (it replaces the robot's spoken-command rule).
-export const TOOLS_RULE='Strumenti del robot: per muovere la testa usa muovi_testa, per il viso cambia_faccia, per ballare balla, per vedere con la fotocamera guarda, per un timer timer, per un promemoria a un orario promemoria, per spostarsi con le ruote e per la pinza muovi_rover («vieni avanti», «girati», «fermati», «apri la pinza»). '+
+export const TOOLS_RULE='Strumenti del robot: per muovere la testa usa muovi_testa, per il viso cambia_faccia, per ballare balla, per vedere con la fotocamera guarda, per un timer timer, per un promemoria a un orario promemoria, per spostarsi con le ruote e per la pinza muovi_rover («vieni avanti», «girati», «fermati», «apri la pinza»), per cercare una cosa nella stanza cerca_oggetto. '+
   'Non dire mai di aver fatto qualcosa prima del risultato dello strumento: se il risultato dice che il robot non ci è riuscito, dillo in poche parole con il motivo. Dopo un movimento riuscito rispondi solo con una parola breve come «Ecco». '+
   'Per i promemoria usa la data e l’ora italiane del contesto per calcolare il giorno («domani», «lunedì»); se l’orario non è chiaro chiedilo prima. '+
   // 14 Nov 2026, 19:52: asked for 19:56, the agent said «le otto e cinque» while the tool ran, then corrected itself.
@@ -233,7 +240,7 @@ export const TOOLS_RULE='Strumenti del robot: per muovere la testa usa muovi_tes
 export const ROVER_ON_RULE='Il rover è collegato e ha la precedenza: «vai avanti», «indietro», «vieni», «destra», «sinistra», «spostati», «girati», «fermati», anche dette da sole, sono per muovi_rover, non per muovi_testa; così «apri la pinza», «chiudi la pinza», «chiudi poco», «chiudi tutto», «afferra», «molla». Usa muovi_testa solo quando l’utente parla della testa o di guardare («guarda a destra», «gira la testa») e per «su», «giù», «tutto su». Non chiedere che cosa intende.';
 export const ROVER_OFF_RULE='Il rover non è collegato: non usare muovi_rover. Sono comandi per la testa anche le parole dette da sole o quasi: «destra», «sinistra», «su», «giù», «avanti», e con «tutto» davanti («tutto su», «tutto a destra»): usa muovi_testa, non chiedere che cosa intende.';
 // For calls without the robot (the iPhone): the tools are not there.
-export const NO_ROBOT_RULE='Gli strumenti del robot (muovi_testa, cambia_faccia, balla, guarda, timer, promemoria, muovi_rover) in questa chiamata non funzionano: non usarli.';
+export const NO_ROBOT_RULE='Gli strumenti del robot (muovi_testa, cambia_faccia, balla, guarda, timer, promemoria, muovi_rover, cerca_oggetto) in questa chiamata non funzionano: non usarli.';
 // Voice tags, only when the agent's voice turns them into tone (ElevenLabs v3 and v4: voice-stream.ts VOICE_TAG_MODELS).
 export const TAGS_RULE='Voce espressiva: quando c’è davvero un’emozione puoi mettere all’inizio di una frase uno di questi segni tra parentesi quadre, in inglese: [laughs], [sighs], [excited], [sad], [angry], [whispers]. La tua voce prende quel tono e il viso del robot lo segue. Al massimo uno per risposta, mai al posto delle parole.';
 // The one thing the greeting says (owner, 14 Nov 2026): the first reminder of today when there is one, otherwise the

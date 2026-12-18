@@ -325,6 +325,15 @@ it('turns the robot A-law microphone (encoded by the host natively) into the pro
   const chunk=atob(h.messages.find(m=>'user_audio_chunk'in m).user_audio_chunk);
   expect(chunk.length).toBe(3200);const first=(chunk.charCodeAt(0)|chunk.charCodeAt(1)<<8)<<16>>16;expect(Math.abs(first+2000)).toBeLessThanOrEqual(128);
   h.client.close();
+  // &mic=alaw8 (29 Nov 2026: half the bytes, the robot dropped a third of the words while moving): 800 bytes are
+  // 100 ms, doubled to the call's 16 kHz, each new sample halfway between two.
+  const h8=await setup('elevenlabs',[],'&sessionId=robot&audio=ima&mic=alaw8');
+  h8.server.send(JSON.stringify({type:'conversation_initiation_metadata',conversation_initiation_metadata_event:{user_input_audio_format:'pcm_16000',agent_output_audio_format:'pcm_16000'}}));await wait(20);
+  h8.client.send(Uint8Array.from({length:800},(_,i)=>alaw((i%2?-2000:2000)&0xffff)));await wait(40);
+  const pcm=atob(h8.messages.find(m=>'user_audio_chunk'in m).user_audio_chunk);expect(pcm.length).toBe(3200);
+  const at=(i:number)=>(pcm.charCodeAt(2*i)|pcm.charCodeAt(2*i+1)<<8)<<16>>16;
+  expect(Math.abs(at(0)-2000)).toBeLessThanOrEqual(128);expect(Math.abs(at(1))).toBeLessThanOrEqual(64);expect(Math.abs(at(2)+2000)).toBeLessThanOrEqual(128);
+  h8.client.close();
 });
 
 it('the robot call opens with a greeting from the agent, after the context; the iPhone call does not',async()=>{
@@ -337,6 +346,29 @@ it('the robot call opens with a greeting from the agent, after the context; the 
   const phone=await setup('elevenlabs');const update=next(phone.server,'contextual_update');
   phone.server.send(JSON.stringify({type:'conversation_initiation_metadata'}));await update;await new Promise(r=>setTimeout(r,20));
   expect(phone.messages.some(m=>m.type==='user_message')).toBe(false);
+});
+
+// «Esplora» said once, without repeating it (28 Nov 2026): what the robot heard before opening the call is the first turn.
+it('a call opened by a voice (&heard=1): no greeting, what the robot heard goes first at 16 kHz, the microphone after the context',async()=>{
+  const {HEARD_MAGIC,HEARD_LIMITS,heardToPcm16}=await import('../src/robot-audio');
+  const h=await setup('elevenlabs',[],'&sessionId=robot&audio=ima&mic=alaw&heard=1');
+  const piece=new Uint8Array([...HEARD_MAGIC,...Array(1000).fill(0xd5)]),live=new Uint8Array(1600).fill(0x55);
+  h.client.send(piece.buffer);h.client.send(live.buffer);await new Promise(r=>setTimeout(r,20));
+  expect(h.messages.some(m=>'user_audio_chunk'in m)).toBe(false);
+  const update=next(h.server,'contextual_update');
+  h.server.send(JSON.stringify({type:'conversation_initiation_metadata',conversation_initiation_metadata_event:{agent_output_audio_format:'pcm_16000',user_input_audio_format:'pcm_16000'}}));
+  await update;await new Promise(r=>setTimeout(r,50));
+  const chunks=h.messages.filter(m=>'user_audio_chunk'in m).map(m=>atob(m.user_audio_chunk).length);
+  expect(chunks).toEqual([4000,3200]);expect(h.messages.some(m=>m.type==='user_message')).toBe(false);
+  const types=h.messages.map(m=>m.type??'audio');expect(types.indexOf('contextual_update')).toBeLessThan(types.indexOf('audio'));
+  // After the live microphone, a piece that says «heard» is not taken; nor more than HEARD_LIMITS.bytes.
+  h.client.send(piece.buffer);await new Promise(r=>setTimeout(r,20));expect(h.messages.filter(m=>'user_audio_chunk'in m)).toHaveLength(2);
+  expect(new Int16Array(heardToPcm16(new Uint8Array([...HEARD_MAGIC,0xd5,0x55]),16000).buffer).length).toBe(4);expect(HEARD_LIMITS.bytes).toBe(16000);
+  // Without &heard=1 a piece that looks like it is only microphone audio, and the greeting comes as always.
+  const plain=await setup('elevenlabs',[],'&sessionId=robot&audio=ima&mic=alaw');const greeting=next(plain.server,'user_message');
+  plain.server.send(JSON.stringify({type:'conversation_initiation_metadata',conversation_initiation_metadata_event:{agent_output_audio_format:'pcm_16000'}}));await greeting;
+  plain.client.send(piece.buffer);await new Promise(r=>setTimeout(r,20));expect(atob(plain.messages.find(m=>'user_audio_chunk'in m).user_audio_chunk).length).toBe(2008);
+  h.client.close();plain.client.close();
 });
 
 it('speaks of itself in the feminine with the two girls and in the masculine with the white robot (owner, 9 Nov 2026)',async()=>{

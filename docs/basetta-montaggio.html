@@ -37,7 +37,7 @@ footer{color:var(--muted);font-size:13px;max-width:70ch}
 <main>
   <header>
     <h1>Basetta Technic per Robottino</h1>
-    <p class="lead">Otto passi per montare la basetta con i pezzi ordinati su Pick a Brick: il robot sta al centro, i moduli sui bordi, il rover sotto. Misure in millimetri, un passo Technic è 8 mm.</p>
+    <p class="lead">Sette passi per montare la basetta con i pezzi ordinati su Pick a Brick, larga quanto il piano forato del rover (7 fori): il robot sta al centro, i moduli dietro, il rover sotto. Misure in millimetri, un passo Technic è 8 mm.</p>
   </header>
 
   <section class="sheet cover">
@@ -45,13 +45,13 @@ footer{color:var(--muted);font-size:13px;max-width:70ch}
   </section>
 
   <section class="sheet">
-    <div class="title"><h2>Pezzi della scatola</h2><p>Avanzano 4 perni neri, 2 travi a L, 2 perni ¾ e 2 mezzi perni, utili come scorta. La trave da 3 serve più avanti per la camera K210.</p></div>
+    <div class="title"><h2>Pezzi della scatola</h2><p>Avanzano 8 perni neri, 4 travi a L, 2 perni ¾ e 4 mezzi perni, utili come scorta. La trave da 3 serve più avanti per la camera K210. I sensori di distanza e presenza per ora stanno sulla testa; se torneranno sulla basetta, si montano sulle punte davanti delle travi lunghe, con le travi a L.</p></div>
     <div class="list" id="inventory"></div>
   </section>
 
   <div id="steps" style="display:grid;gap:22px"></div>
 
-  <footer>Disegni in scala per i pezzi Lego e per i fori del robot (32 × 48 mm); robot, rover e moduli sono forme semplificate. I passi 7 e 8 dipendono da misure non ancora controllate sui pezzi veri.</footer>
+  <footer>Disegni in scala per i pezzi Lego e per i fori del robot (32 × 48 mm); robot, rover e moduli sono forme semplificate. Il piano del rover è largo 7 fori (contati sul rover vero); quanti fori ha in lunghezza non è ancora noto, e i passi 6 e 7 dipendono da misure non ancora controllate sui pezzi veri. Il robot sta 23 mm sopra il rover (prima 15).</footer>
 </main>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -128,8 +128,11 @@ function module(w,h,d,c,face){
 }
 function rover(){
   const g=new THREE.Group();
-  const body=box(120,26,46,COL.rover);body.position.y=-13;g.add(body);
-  for(const x of [-40,40])for(const z of [-31,31]){const w=mesh(new THREE.CylinderGeometry(22,22,15,28),COL.wheel);w.rotation.x=Math.PI/2;w.position.set(x,-24,z);g.add(w);}
+  // RoverC Pro: 120 × 75 mm; the drilled top is 7 holes wide (counted by the user, 26 Nov 2026). The holes along the length are not yet known: drawn every 8 mm.
+  const body=box(120,26,58,COL.rover);body.position.y=-13;g.add(body);
+  const holeM=mat(0x7a3a12);
+  for(let i=-6;i<=6;i++)for(let j=-3;j<=3;j++){const d=new THREE.Mesh(new THREE.CircleGeometry(R,16),holeM);d.rotation.x=-Math.PI/2;d.position.set(i*P,0.05,j*P);g.add(d);}
+  for(const x of [-40,40])for(const z of [-30,30]){const w=mesh(new THREE.CylinderGeometry(22,22,15,28),COL.wheel);w.rotation.x=Math.PI/2;w.position.set(x,-24,z);g.add(w);}
   return g;
 }
 function arrow(from,to){
@@ -138,45 +141,41 @@ function arrow(from,to){
 }
 
 function place(obj,x,y,z){obj.position.set(x,y,z);return obj;}
+// Wide version (26 Nov 2026): the rover top is 7 holes wide, so the long beams sit on its outer rows (z = ±24).
+// Two 9-beams across them carry the 5 × 7 frame, which keeps the robot facing the same way as before.
 const parts={
-  beams:()=>[place(beam(15,'x'),0,0,-16),place(beam(15,'x'),0,0,16)],
-  pinsFrame:()=>[[-16,-16],[16,-16],[-16,16],[16,16]].map(([x,z])=>place(pin('black'),x,T,z)),
-  frame:()=>[place(frame(),0,T,0)],
-  pinsCross:()=>[[-56,-16],[-56,16],[56,-16],[56,16]].map(([x,z])=>place(pin('black'),x,T,z)),
-  cross:()=>[place(beam(9,'z'),-56,T,0),place(beam(9,'z'),56,T,0)],
-  pinsRobot:()=>[[-24,-16],[-24,16],[24,-16],[24,16]].map(([x,z])=>place(pin('black'),x,2*T,z)),
-  robot:()=>[place(robot(),0,2*T,0)],
-  pinsRear:()=>[-24,-8,8,24].map(z=>place(pin('tan'),-56,2*T,z)),
-  rear:()=>[place(module(24,8,32,COL.module,[10,1,10,4,4.6,6]),-56,2*T+4,16),place(module(24,8,32,0x6c7680),-56,2*T+4,-16)],
-  pinsFront:()=>[-16,-8,8,16].map(z=>{const p=pin('black');p.rotation.z=-Math.PI/2;return place(p,28,T+T/2,z);}),
-  pinsHalf:()=>[-32,32].map(z=>{const p=pin('grey');p.rotation.z=-Math.PI/2;return place(p,28+T+2,T+T/2+8,z);}),
-  front:()=>[place(module(8,32,24,COL.module,[1,8,8,4.5,4,0]),28+T+4+1,T+T/2+8+4,-32),place(module(8,32,24,COL.module,[1,10,14,4.5,2,0]),28+T+4+1,T+T/2+8+4,32)],
-  pinsRover:()=>[[-40,-16],[-40,16],[40,-16],[40,16]].map(([x,z])=>place(pin('blue'),x,-4,z)),
+  beams:()=>[place(beam(15,'x'),0,0,-24),place(beam(15,'x'),0,0,24)],
+  pinsLong:()=>[[-16,-24],[16,-24],[-16,24],[16,24]].map(([x,z])=>place(pin('black'),x,T,z)),
+  cross:()=>[place(beam(9,'z'),-16,T,0),place(beam(9,'z'),16,T,0)],
+  pinsCross:()=>[[-16,-16],[16,-16],[-16,16],[16,16]].map(([x,z])=>place(pin('black'),x,2*T,z)),
+  frame:()=>[place(frame(),0,2*T,0)],
+  pinsRobot:()=>[[-24,-16],[-24,16],[24,-16],[24,16]].map(([x,z])=>place(pin('black'),x,3*T,z)),
+  robot:()=>[place(robot(),0,3*T,0)],
+  pinsRear:()=>[[-56,-24],[-40,-24],[-56,24],[-40,24]].map(([x,z])=>place(pin('tan'),x,T,z)),
+  rear:()=>[place(module(32,8,24,COL.module,[10,1,10,6,4.6,4]),-48,T+4,24),place(module(32,8,24,0x6c7680),-48,T+4,-24)],
+  pinsRover:()=>[[-32,-24],[-32,24],[32,-24],[32,24]].map(([x,z])=>place(pin('blue'),x,-4,z)),
   rover:()=>[place(rover(),0,0,0)]
 };
-// The left L: long arm toward −z from z=−8, corner at z=−32. lBeam(1) builds the arm toward +z, so it is mirrored here.
-parts.lbeams=()=>{const a=lBeam(-1),b=lBeam(1);return [place(a,28,T+T/2,-8),place(b,28,T+T/2,8)];};
+const ALL=['beams','pinsLong','cross','pinsCross','frame','pinsRobot','robot','pinsRear','rear'];
+const upTo=k=>ALL.slice(0,ALL.indexOf(k)+1);
 
 const steps=[
-  {t:'Perni nelle travi lunghe',p:'Metti le due travi da 15 parallele, a quattro fori una dall’altra. Infila un perno nero nel sesto foro da ogni estremità.',
-   done:[],add:[['beams',null],['pinsFrame',[0,22,0]]],parts:[['beam15',2,'trave 15'],['pinBlack',4,'perno']]},
-  {t:'Telaio',p:'Appoggia il telaio 5 × 7 sulle travi: i lati lunghi vanno sopra le travi, i quattro perni entrano nel secondo foro da ogni angolo.',
-   done:['beams','pinsFrame'],add:[['frame',[0,26,0]]],parts:[['frame',1,'telaio 5 × 7']]},
-  {t:'Traverse',p:'Un perno nero nell’ultimo foro di ogni trave, poi le due travi da 9 di traverso, una davanti e una dietro.',
-   done:['beams','pinsFrame','frame'],add:[['pinsCross',[0,18,0]],['cross',[0,40,0]]],parts:[['pinBlack',4,'perno'],['beam9',2,'trave 9']]},
+  {t:'Travi lunghe',p:'Metti le due travi da 15 parallele, a sei fori una dall’altra: staranno sopra il primo e il settimo foro di traverso del rover. Infila un perno nero nel sesto foro da ogni estremità.',
+   done:[],add:[['beams',null],['pinsLong',[0,22,0]]],parts:[['beam15',2,'trave 15'],['pinBlack',4,'perno']]},
+  {t:'Traverse',p:'Le due travi da 9 di traverso sopra i perni, che entrano nel secondo foro da ogni estremità. Poi un perno nero nel terzo foro da ogni estremità delle travi da 9.',
+   done:upTo('pinsLong'),add:[['cross',[0,30,0]],['pinsCross',[0,44,0]]],parts:[['beam9',2,'trave 9'],['pinBlack',4,'perno']]},
+  {t:'Telaio',p:'Appoggia il telaio 5 × 7 sulle traverse, con i lati lunghi nel senso delle travi lunghe: i quattro perni entrano nel secondo foro da ogni angolo dei lati lunghi.',
+   done:upTo('pinsCross'),add:[['frame',[0,28,0]]],parts:[['frame',1,'telaio 5 × 7']]},
   {t:'Perni per il robot',p:'Un perno nero in ognuno dei quattro fori d’angolo del telaio, a metà: sporgono di 8 mm.',
-   done:['beams','pinsFrame','frame','pinsCross','cross'],add:[['pinsRobot',[0,20,0]]],parts:[['pinBlack',4,'perno']]},
-  {t:'Robot',p:'Appoggia Robottino con lo schermo verso le traverse davanti: i fori sotto la base vanno sui quattro perni.',
-   done:['beams','pinsFrame','frame','pinsCross','cross','pinsRobot'],add:[['robot',[0,36,0]]],parts:[['robot',1,'Robottino']]},
-  {t:'Moduli dietro',p:'Quattro perni ¾ nella traversa dietro, ai lati dei perni già messi. Sopra, sensore clima a sinistra e hub Grove a destra, guardando il robot di fronte.',
-   note:'L’hub Grove si fissa così solo se ha i due fori Lego; altrimenti con una fascetta.',
-   done:['beams','pinsFrame','frame','pinsCross','cross','pinsRobot','robot'],add:[['pinsRear',[0,18,0]],['rear',[0,40,0]]],parts:[['pinTan',4,'perno ¾'],['module',2,'clima, hub']]},
-  {t:'Sensori davanti',p:'Due perni neri per lato nei fori sul bordo anteriore del telaio, due travi a L in piedi, poi distanza e presenza sui bracci verticali con un mezzo perno ciascuno.',
-   note:'Da provare: il telaio deve avere i fori laterali sul bordo anteriore, e la distanza tra i fori dei moduli va misurata quando arrivano.',
-   dir:[1,0.42,0.55],done:['beams','pinsFrame','frame','pinsCross','cross','pinsRobot','robot','pinsRear','rear'],add:[['pinsFront',[16,0,0]],['lbeams',[30,0,0]],['pinsHalf',[16,0,0]],['front',[36,0,0]]],parts:[['pinBlack',4,'perno'],['lbeam',2,'trave a L'],['pinGrey',2,'mezzo perno'],['moduleFront',2,'distanza, presenza']]},
-  {t:'Sul rover',p:'Quattro perni blu lunghi attraverso le travi da 15 e giù nei fori del rover. Muovi il rover la prima volta piano, su un tavolo sgombro.',
-   note:'Da provare: la posizione dei fori Lego sul rover non è nota. Se non cadono sotto le travi, scegli i fori delle travi che coincidono.',
-   done:['beams','pinsFrame','frame','pinsCross','cross','pinsRobot','robot','pinsRear','rear','pinsFront','lbeams','pinsHalf','front'],lift:40,add:[['rover',null],['pinsRover',[0,30,0]]],parts:[['pinBlue',4,'perno lungo'],['rover',1,'rover']]}
+   done:upTo('frame'),add:[['pinsRobot',[0,20,0]]],parts:[['pinBlack',4,'perno']]},
+  {t:'Robot',p:'Appoggia Robottino con lo schermo verso le punte davanti delle travi lunghe: i fori sotto la base vanno sui quattro perni.',
+   done:upTo('pinsRobot'),add:[['robot',[0,36,0]]],parts:[['robot',1,'Robottino']]},
+  {t:'Moduli dietro',p:'Due perni ¾ nel primo e nel terzo foro di ogni trave lunga, dietro. Sopra, per il lungo, sensore clima a sinistra e hub Grove a destra, guardando il robot di fronte.',
+   note:'Da provare quando arrivano i moduli: i loro due fori devono essere a due passi (16 mm). L’hub Grove si fissa così solo se ha i fori Lego; altrimenti con una fascetta.',
+   done:upTo('robot'),add:[['pinsRear',[0,18,0]],['rear',[0,40,0]]],parts:[['pinTan',4,'perno ¾'],['module',2,'clima, hub']]},
+  {t:'Sul rover',p:'Quattro perni blu lunghi nel quarto foro da ogni estremità delle travi lunghe, giù nel primo e nel settimo foro di traverso del rover. Muovi il rover la prima volta piano, su un tavolo sgombro.',
+   note:'Da provare: di traverso le travi sono sui fori più esterni del rover, quindi lì non devono esserci viti o bordi rialzati. Quanti fori ha il rover in lunghezza non è ancora noto: se sotto il quarto foro delle travi non ce n’è uno, sposta tutta la basetta di mezzo passo (4 mm) avanti o indietro, oppure usa i fori delle travi che coincidono.',
+   done:ALL,lift:40,add:[['rover',null],['pinsRover',[0,30,0]]],parts:[['pinBlue',4,'perno lungo'],['rover',1,'rover']]}
 ];
 
 function fitAndRender(scene,w,h,dir){
@@ -216,7 +215,7 @@ const icons={
   beam15:()=>beam(15,'x'),beam9:()=>beam(9,'x'),frame:()=>frame(),lbeam:()=>lBeam(1),
   pinBlack:()=>{const p=pin('black');p.rotation.z=Math.PI/2.6;return p;},pinBlue:()=>{const p=pin('blue');p.rotation.z=Math.PI/2.6;return p;},
   pinTan:()=>{const p=pin('tan');p.rotation.z=Math.PI/2.6;return p;},pinGrey:()=>{const p=pin('grey');p.rotation.z=Math.PI/2.6;return p;},
-  robot:()=>robot(),rover:()=>rover(),module:()=>module(24,8,32,COL.module,[10,1,10,4,4.6,6]),moduleFront:()=>module(8,32,24,COL.module,[1,8,8,4.5,4,0]),
+  robot:()=>robot(),rover:()=>rover(),module:()=>module(32,8,24,COL.module,[10,1,10,6,4.6,4]),moduleFront:()=>module(8,32,24,COL.module,[1,8,8,4.5,4,0]),
   beam3:()=>beam(3,'x')
 };
 const iconCache={};
@@ -245,5 +244,5 @@ steps.forEach((st,i)=>{
   if(st.note){const n=document.createElement('div');n.className='note';n.textContent=st.note;sec.appendChild(n);}
   host.appendChild(sec);
 });
-document.getElementById('img-cover').src=fitAndRender(build(['rover','beams','pinsFrame','frame','pinsCross','cross','pinsRobot','robot','pinsRear','rear','pinsFront','lbeams','pinsHalf','front']),1280,720,new THREE.Vector3(1,0.6,1.3));
+document.getElementById('img-cover').src=fitAndRender(build(['rover','pinsRover',...ALL]),1280,720,new THREE.Vector3(1,0.6,1.3));
 </script>

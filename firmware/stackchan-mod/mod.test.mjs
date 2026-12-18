@@ -1,10 +1,12 @@
 // Exercises the real MOD against a capability fake. Does not emulate hardware/Piu/BLE.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {SCARED as SCARED_FACE} from './portrait-state.js';
 import {readFile} from 'node:fs/promises';
 import {SourceTextModule,SyntheticModule,createContext,runInContext} from 'node:vm';
 import {HEAD_SPEED,MIN_MOVE} from './calibration.js';
 import {CAMERA_FOV} from './tracker.js';
+import {KICK} from './rover-wire.js';
 // The host's servo arithmetic (host/modules/motion/m5stackchan-servo.ts): rotation → servo positions and back.
 const STEP=16/5/10,TENTH=1800/Math.PI;
 const hostRaw=rotation=>({yaw:460+Math.trunc(Math.trunc(rotation.y*TENTH)*STEP),pitch:620+Math.trunc(Math.trunc(-rotation.p*TENTH)*STEP)});
@@ -23,7 +25,7 @@ async function launch({withCredential=true,withPairing=false,withVoice=false,tor
   // The host's text coding, which the log on the card needs (XS has it, Node does not).
   if(card)runInContext("ArrayBuffer.fromString=text=>{const bytes=new Uint8Array(text.length);for(let i=0;i<text.length;i++)bytes[i]=text.charCodeAt(i)&255;return bytes.buffer;};String.fromArrayBuffer=buffer=>{let text='';for(const code of new Uint8Array(buffer))text+=String.fromCharCode(code);return text;};",context);
   const buttons=new Map(),listeners=new Map(),poses=[],removed=[],touchListeners=new Set(),touches=[],styles=[],preferences=[],titles=[],sensitivity=[],references=[];let headZones=[0,0,0];
-  let voiceHooks,voiceStarts=0;const voiceFake={active:false,speaking:false,phase:'idle',interrupts:0,interrupt(){this.interrupts++;this.speaking=false;return true;},async start(){voiceStarts++;this.active=true;return true;},stop(){this.active=false;voiceHooks?.ended('user');}};
+  let voiceHooks,voiceStarts=0;const voiceFake={active:false,speaking:false,phase:'idle',interrupts:0,interrupt(){this.interrupts++;this.speaking=false;return true;},async start(said){voiceStarts++;this.said=said;this.active=true;return true;},stop(){this.active=false;voiceHooks?.ended('user');}};
   let pairingHooks,pairingStarts=0,hellos=0,liveHooks,liveFake,faceStyle="portrait",faceCalls=[],timerId=0,holdShort=false,liveConnects=0,liveOpens=0,liveBusy=false,netBusy=false;const timeouts=new Map();
   let tick,stopped=false,sessionClosed=false,faceStopped=false,openNow,dancing=false,finishTorque,finishPose,torqueCalls=0,confirmPose;
   const face={behavior:{setWake(_face,step){faceCalls.push(['wake',step]);},setHand(_face,name){faceCalls.push(['hand',name]);return true;},getStyle(){return faceStyle;},setStyle(_face,value){faceStyle=value;styles.push(value);},setTarget(){},setDanceActive(value){dancing=value;},reactToTouch(source,event){touches.push({source,event});return true;},showPanel(_face,panel){panels.push(panel);this.panel=panel;},hidePanel(){panels.push(null);this.panel=undefined;},setPanelTitle(_face,title){titles.push(title);},get panelOpen(){return panels.length>0&&panels.at(-1)!==null;}},stop(){faceStopped=true;}};
@@ -50,14 +52,14 @@ async function launch({withCredential=true,withPairing=false,withVoice=false,tor
   const fake=(exports)=>new SyntheticModule(Object.keys(exports),function(){for(const [key,value]of Object.entries(exports))this.setExport(key,value);},{context});
   const cache=new Map();
   cache.set('Resource',fake({default:class Resource {constructor(name){this.name=name;} get byteLength(){return 6400;} slice(a,b){return b===undefined?{name:this.name}:{name:this.name,a,b};}}}));
-  cache.set('modules',fake({default:{has:name=>name==='embedded:io/i2c'?!!rover:name==='embedded:io/digital'?!!pir:name==='bleclient'||name==='btutils'?!!ble:name==='robottino-voice-device'?withVoice:name==='robottino-pairing-device'?withPairing:withLive,importNow:name=>name==='embedded:io/i2c'&&rover?{default:rover}:name==='embedded:io/digital'&&pir?{default:pir}:name==='bleclient'&&ble?{default:ble}:name==='btutils'&&ble?{uuid:strings=>strings[0]}:({default:SerialFake,...(card?{withSDCard:card.withCard}:{}),...(ears?{soundSide:()=>ears.value}:{}),connecting:()=>netBusy,createVoiceDevice:(_robot,hooks)=>{voiceHooks=hooks;return voiceFake;},createLiveDevice:(_robot,hooks)=>{liveHooks=hooks;liveConnects++;return liveFake={busy:()=>liveBusy,connect:async()=>{liveOpens++;},close(){hooks.disconnected();},hello(){hellos++;}};},createPairing:(_robot,hooks)=>{const fakePairing={active:false,code:undefined,async start(){pairingStarts++;this.active=true;return true;},stop(){this.active=false;}};const shown=hooks.code;pairingHooks={...hooks,code(c){fakePairing.code=c;shown(c);}};return fakePairing;}})}}));
+  cache.set('modules',fake({default:{has:name=>name==='embedded:io/i2c'?!!rover:name==='embedded:io/digital'?!!pir:name==='bleclient'||name==='btutils'?!!ble:name==='robottino-voice-device'?withVoice:name==='robottino-pairing-device'?withPairing:withLive,importNow:name=>name==='embedded:io/i2c'&&rover?{default:rover}:name==='embedded:io/digital'&&pir?{default:pir}:name==='bleclient'&&ble?{default:ble}:name==='btutils'&&ble?{uuid:strings=>strings[0]}:({default:SerialFake,Encode:{toAlaw(_from,to){to.fill(0x55);}},...(card?{withSDCard:card.withCard}:{}),...(ears?{soundSide:()=>ears.value}:{}),connecting:()=>netBusy,createVoiceDevice:(_robot,hooks)=>{voiceHooks=hooks;return voiceFake;},createLiveDevice:(_robot,hooks)=>{liveHooks=hooks;liveConnects++;return liveFake={busy:()=>liveBusy,connect:async()=>{liveOpens++;},close(){hooks.disconnected();},hello(){hellos++;}};},createPairing:(_robot,hooks)=>{const fakePairing={active:false,code:undefined,async start(){pairingStarts++;this.active=true;return true;},stop(){this.active=false;}};const shown=hooks.code;pairingHooks={...hooks,code(c){fakePairing.code=c;shown(c);}};return fakePairing;}})}}));
   const stored=new Map([...(k210===undefined?[]:[['k210',k210]]),...(saved??[])]),credential=withCredential?'test-device-credential-0123456789abcdef':undefined;
-  cache.set('preference',fake({default:{get:(_domain,key)=>stored.has(key)?stored.get(key):key==='k210'||key==='lego'||key==='rover'||key==='motionsOff'||key==='volume'||key==='roverFollow'||key==='gazeCall'||key==='nfc'?undefined:key==='wakeUp'?wake:key==='bleTracking'?bleTracking:key==='deviceToken'?credential:key==='headCal'?(headCal===undefined?(verified?HEAD_CAL:undefined):headCal??undefined):verified,set:(_domain,key,value)=>{stored.set(key,value);preferences.push([key,value]);}}}));
+  cache.set('preference',fake({default:{get:(_domain,key)=>stored.has(key)?stored.get(key):key==='k210'||key==='lego'||key==='rover'||key==='motionsOff'||key==='volume'||key==='roverFollow'||key==='gazeCall'||key==='force'||key==='nfc'?undefined:key==='wakeUp'?wake:key==='bleTracking'?bleTracking:key==='deviceToken'?credential:key==='headCal'?(headCal===undefined?(verified?HEAD_CAL:undefined):headCal??undefined):verified,set:(_domain,key,value)=>{stored.set(key,value);preferences.push([key,value]);}}}));
   // Timers of 20 ms run at once; so do those of 310 ms (the head sensor's reference reset).
   cache.set('timer',fake({default:{repeat(cb){tick=cb;return 0;},set(cb,ms){const id=++timerId;timeouts.set(id,{cb,ms});if((ms===20&&!holdShort)||ms===310)void Promise.resolve().then(()=>{if(timeouts.delete(id))cb();});return id;},clear(id){if(id===0)stopped=true;else{assert.ok(timeouts.has(id));timeouts.delete(id);}}}}));
   const timeFake={get ticks(){return now;},delta(a,b){return (b-a)|0;}};cache.set('time',fake({default:timeFake}));
   cache.set('robottino-face',fake({createExpressiveFace:()=>face}));
-  const filenames={'robottino-wake-up':'wake-up.js','robottino-clock':'clock.js','robottino-tracker':'tracker.js','robottino-dance':'dance.js','mediapipe-tracking-message':'vendor/tracking-message.js','robottino-voice-wire':'voice-wire.js','robottino-live-wire':'live-wire.js','robottino-reminders':'reminders.js','robottino-lego-wire':'lego-wire.js','robottino-rover-wire':'rover-wire.js','robottino-rover-body':'rover-body.js','robottino-rover-follow':'rover-follow.js','robottino-tof-wire':'tof-wire.js','robottino-force':'force.js','robottino-force-follow':'force-follow.js','robottino-explore':'explore.js','robottino-gaze':'gaze.js','robottino-nfc':'nfc.js','robottino-climate-wire':'climate-wire.js','robottino-presence':'presence.js','robottino-wifi-switch':'wifi-switch.js','robottino-portrait-state':'portrait-state.js','robottino-lights':'lights.js','robottino-k210':'k210.js','robottino-motion-sense':'motion-sense.js','robottino-sound-ear':'sound-ear.js','robottino-sd-log':'sd-log.js','robottino-phrase-mouths':'phrase-mouths.js','robottino-calibration':'calibration.js'};
+  const filenames={'robottino-wake-up':'wake-up.js','robottino-clock':'clock.js','robottino-tracker':'tracker.js','robottino-dance':'dance.js','mediapipe-tracking-message':'vendor/tracking-message.js','robottino-voice-wire':'voice-wire.js','robottino-live-wire':'live-wire.js','robottino-reminders':'reminders.js','robottino-lego-wire':'lego-wire.js','robottino-rover-wire':'rover-wire.js','robottino-rover-body':'rover-body.js','robottino-rover-follow':'rover-follow.js','robottino-tof-wire':'tof-wire.js','robottino-stickc-wire':'stickc-wire.js','robottino-force':'force.js','robottino-force-follow':'force-follow.js','robottino-explore':'explore.js','robottino-yawn-watch':'yawn-watch.js','robottino-mimic-look':'mimic-look.js','robottino-idle-life':'idle-life.js','robottino-voice-before':'voice-before.js','robottino-find':'find.js','robottino-gaze':'gaze.js','robottino-nfc':'nfc.js','robottino-climate-wire':'climate-wire.js','robottino-presence':'presence.js','robottino-wifi-switch':'wifi-switch.js','robottino-portrait-state':'portrait-state.js','robottino-lights':'lights.js','robottino-k210':'k210.js','robottino-motion-sense':'motion-sense.js','robottino-sound-ear':'sound-ear.js','robottino-sd-log':'sd-log.js','robottino-phrase-mouths':'phrase-mouths.js','robottino-calibration':'calibration.js'};
   const module=new SourceTextModule(await readFile(new URL('./mod.js',import.meta.url),'utf8'),{context});
   await module.link(async name=>{
     if(!cache.has(name))cache.set(name,new SourceTextModule(await readFile(new URL(filenames[name],import.meta.url),'utf8'),{context}));
@@ -765,6 +767,30 @@ test('motions turn on by themselves at start once hardware and head calibration 
   const manual=await launch({verified:true});manual.buttons.get('robottino:motion')();await manual.flush();manual.buttons.get('robottino:motion')();await manual.flush();
   manual.time(3500);manual.tick();await manual.flush();assert.equal(manual.torqueCalls(),1,'switched off by hand: stays off');manual.close();
 });
+test('motions turn on by themselves only once the robot has woken up (29 Nov 2026: twice «Attivazione non confermata» during the eyes and the «Ciao»)',async()=>{
+  const h=await launch({verified:true,wake:true});const start=h.clock();
+  const run=async(from,to)=>{for(let t=from;t<=to;t+=50){h.time(t);h.tick();for(const [id,timer] of [...h.timeouts])if(timer.ms===50){h.timeouts.delete(id);timer.cb();}await h.flush();}};
+  await run(start+50,start+3500);assert.equal(h.torqueCalls(),0,'not while it wakes up');
+  await run(start+3550,start+16000);assert.deepEqual(h.torqueArgs,[true],'then on, once');h.close();
+});
+test('after waking up the motors start first, then the Live connection (29 Nov 2026, 12:32 and 12:35: the connection opened first, held the robot 2.3 s and the switching on passed its watchdog)',async()=>{
+  const fire=x=>{for(const [id,timer] of [...x.timeouts])if(timer.ms===250||timer.ms===50){x.timeouts.delete(id);timer.cb();}};
+  const h=await launch({withLive:true,verified:true,wake:true,delayTorque:true});await h.flush();const start=h.clock(),before=h.liveOpens();
+  for(let t=start+50;t<=start+16000&&h.torqueCalls()===0;t+=50){h.time(t);h.tick();fire(h);await h.flush();}
+  assert.equal(h.torqueCalls(),1,'the motors start once awake');
+  for(let t=0;t<1000;t+=250){h.time(h.clock()+250);h.tick();fire(h);await h.flush();}
+  assert.equal(h.liveOpens(),before,'the connection waits for them');
+  h.finishTorque();await h.flush();
+  for(let t=0;t<3000&&h.liveOpens()===before;t+=250){h.time(h.clock()+250);h.tick();fire(h);await h.flush();h.confirmPose?.();h.finishPose?.();await h.flush();}
+  assert.equal(h.liveOpens(),before+1,'then it connects');h.close();
+});
+test('«Inizia chiamata» from the iPhone (29 Nov 2026): the conversation opens as with a long touch, closes when asked, and nothing happens when it is already as asked',async()=>{
+  const h=await launch({withLive:true,withVoice:true,verified:true});await h.flush();
+  assert.equal(h.liveHooks.talk(false),true,'none going: already closed');assert.equal(h.voiceStarts(),0);
+  assert.equal(h.liveHooks.talk(true),true);await h.flush();assert.equal(h.voiceStarts(),1);assert.equal(h.voiceFake.active,true);
+  assert.equal(h.liveHooks.talk(true),true,'already open');await h.flush();assert.equal(h.voiceStarts(),1);
+  h.time(h.clock()+3000);assert.equal(h.liveHooks.talk(false),true);assert.equal(h.voiceFake.active,false,'closed');h.close();
+});
 test('calibration check: where the servo refuses a position, that end of the range shrinks until it is accepted',async()=>{
   // Like the K151 pitch servo: its own memory stops at 780, below the end stop measured by hand.
   const h=await launch({verified:true,headCal:null,refuse:raw=>raw.pitch>780});h.buttons.get('robottino:calibrated')();await h.flush();
@@ -960,11 +986,32 @@ test('a conversation: the head looks up at the owner once the connection is open
   h.voiceFake.active=false;h.time(t0+3100);h.tick();await h.flush();h.time(t0+3200);h.tick();await h.flush();
   const last=h.poses.at(-1).rotation;assert.ok(Math.abs(last.y)<1e-9&&Math.abs(last.p)<1e-9,'conversation over: straight again');h.close();
 });
-test('at rest the head stays still: no glances on its own (owner, 9 Nov 2026)',async()=>{
+test('at rest with nobody in sight the head stays still: no glances on its own (owner, 9 Nov 2026; the idle scenes of 28 Nov are only for someone in sight)',async()=>{
   const h=await launch({withLive:true,verified:true});await arm(h);
   assert.equal(h.liveHooks.motionBusy(),false,'nothing waits for the servos');
   for(let i=1;i<=900;i++){h.time(1000+100*i);h.tick();if(i%50===0)await h.flush();}
   await h.flush();assert.equal(h.poses.length,0,'90 seconds with the motions on and nobody: not one pose');h.close();
+});
+test('«vita a riposo» as Looi (28 Nov 2026): with someone in sight and nobody using the robot, a silent scene after a minute, then one every 1–2.5 minutes; a conversation starts the count again',async()=>{
+  const lines=[],h=await launch({withLive:true,verified:true,trace:x=>lines.push(x)});await arm(h);
+  Object.defineProperty(h.liveFake,'selfActive',{get:()=>true,configurable:true});Object.defineProperty(h.liveFake,'selfAloneMs',{get:()=>0,configurable:true});
+  const scenes=()=>lines.filter(x=>/\[robottino\] idle \w+\n/.test(x)&&!x.includes('night'));
+  let t=h.clock();const run=async ms=>{const end=t+ms;while(t<end){t+=100;h.time(t);h.tick();if(t%1000===0){h.finishPose();h.confirmPose();await h.flush();}}await h.flush();};
+  await run(55000);assert.equal(scenes().length,0,'not before a minute');
+  const posesBefore=h.poses.length;await run(10000);
+  assert.equal(scenes().length,1,'one scene after a minute: '+lines.slice(-5).join(' / '));assert.ok(h.poses.length>posesBefore,'the head moves for it');
+  assert.ok(!h.touches.some(item=>item.audio),'silent, as Looi');
+  await run(150000);assert.ok(scenes().length>=2&&scenes().length<=3,'then one every 1–2.5 minutes: '+scenes().length);
+  const names=scenes().map(x=>x.match(/idle (\w+)/)[1]);for(let i=1;i<names.length;i++)assert.notEqual(names[i],names[i-1],'never the same twice in a row');
+  h.close();
+});
+test('a scene the head cannot play is tried again quietly (third review, 28 Nov 2026: «gesture refused» on the log at every turn for 2 s)',async()=>{
+  const lines=[],h=await launch({withLive:true,verified:true,trace:x=>lines.push(x)});await arm(h);
+  Object.defineProperty(h.liveFake,'selfActive',{get:()=>true,configurable:true});Object.defineProperty(h.liveFake,'selfAloneMs',{get:()=>0,configurable:true});
+  h.stored.set('calibrated',false); // the head may not make local gestures
+  let t=h.clock();for(const end=t+70000;t<end;){t+=100;h.time(t);h.tick();if(t%1000===0)await h.flush();}
+  await h.flush();assert.equal(lines.filter(x=>x.includes('gesture refused')).length,0);assert.equal(lines.filter(x=>/\[robottino\] idle \w+\n/.test(x)).length,0,'and no scene');
+  h.close();
 });
 test('following a still face sends the pose once, not 10 times a second',async()=>{
   const h=await launch({withLive:true,verified:true});h.liveHooks.connected();await arm(h);h.liveHooks.follow(true);
@@ -1396,25 +1443,53 @@ test('LEGO is switched off: no Bluetooth even with the old choice saved, and no 
 function pretendRover({answers=true}={}){
   const lines=[],writes=[];
   // fail: set true to make every write fail from now on (a bus that stops answering), false to bring it back.
-  const self={lines,writes,fail:false};
+  const s8=v=>v<<24>>24,top=w=>Math.max(...w.slice(1).map(v=>Math.abs(s8(v))));
+  // The push at the start from still (rover-wire.js KICK, 27 Nov 2026): a write at KICK.speed followed by the same move slower; left out here.
+  const kick=(w,next)=>next&&next[0]===0&&top(w)===KICK.speed&&top(next)>0&&top(next)<KICK.speed&&w.slice(1).every((v,i)=>Math.sign(s8(v))===Math.sign(s8(next[i+1])));
+  const self={lines,writes,fail:false,get wheels(){const all=writes.filter(w=>w[0]===0);return all.filter((w,i)=>!kick(w,all[i+1]));},get kicks(){const all=writes.filter(w=>w[0]===0);return all.filter((w,i)=>kick(w,all[i+1])).length;}}; // wheels: the motor writes only (since 27 Nov 2026 opening also sets the gripper open)
   class I2C{constructor(options){if(options.address!==undefined&&options.address!==0x38)throw Error('nothing at this address');this.options=options;lines.push(this);}write(buffer){if(!answers||self.fail)throw Error('write failed');writes.push(Array.from(new Uint8Array(buffer)));}close(){this.closed=true;}}
   self.I2C=I2C;return self;
 }
 // Port A with the rover (0x38) and, through a Grove hub, the VL53L0X (0x29): one pretend bus, by address.
-function pretendBus({tof=true,climate=false}={}){
-  const rover=pretendRover(),regs=new Uint8Array(256),tofLines=[];let pointer=0,ready=false,tofBroken=false;
+function pretendBus({tof=true,climate=false,stickc}={}){
+  const rover=pretendRover(),regs=new Uint8Array(256),tofLines=[];let pointer=0,ready=false,tofBroken=false,statusReads=0;
   regs[0xC0]=tof?0xEE:0x00;regs[0x92]=0x85;regs[0x50]=0x06;regs[0x70]=0x04;regs[0x46]=0x25;regs[0x52]=0x96;regs[0x71]=0x01;regs[0x72]=0xFE;
   class Tof{constructor(options){this.options=options;tofLines.push(this);}
     write(bytes){const b=[...new Uint8Array(bytes.buffer??bytes)];pointer=b[0];for(let i=1;i<b.length;i++)regs[(pointer+i-1)&0xFF]=b[i];if(b[0]===0&&b.length===2&&(b[1]&1)&&regs[0xFF]===0&&regs[0x80]===0)ready=true;if(b[0]===0x0B)ready=false;}
-    read(count){if(tofBroken)throw Error('nack');const out=new Uint8Array(count);for(let i=0;i<count;i++){const reg=(pointer+i)&0xFF;out[i]=reg===0x83?0x10:reg===0x13?(ready?7:0):regs[reg];}return out.buffer;}
+    read(count){if(tofBroken)throw Error('nack');if(pointer===0x13)statusReads++;const out=new Uint8Array(count);for(let i=0;i<count;i++){const reg=(pointer+i)&0xFF;out[i]=reg===0x83?0x10:reg===0x13?(ready?7:0):regs[reg];}return out.buffer;}
     close(){this.closed=true;}}
   // The ENV III's SHT30 (0x44) answers 22.3 °C and 41 % (climate-wire.js); no QMP6988 here.
   const sht=[0x63,0x9B,0,0x68,0xF5,0];
   class Sht{constructor(options){this.options=options;}write(){}read(){return Uint8Array.from(sht).buffer;}close(){}}
-  class I2C{constructor(options){if(options.address===0x44){if(!climate)throw Error('nack');return new Sht(options);}return options.address===0x29?new Tof(options):new rover.I2C(options);}}
+  class I2C{constructor(options){if(options.address===0x44){if(!climate)throw Error('nack');return new Sht(options);}if(options.address===0x40){if(!stickc)throw Error('nack');return {options,read:()=>stickc.slice().buffer,close(){}};}return options.address===0x29?new Tof(options):new rover.I2C(options);}}
   // range(mm): the sensor has one new measurement; breakTof(on): it stops (or starts again) answering.
-  return {I2C,rover,tofLines,setSht(bytes){sht.splice(0,6,...bytes);},range(mm){regs[0x1E]=mm>>8;regs[0x1F]=mm&0xFF;ready=true;},breakTof(on){tofBroken=on;}};
+  return {I2C,rover,tofLines,statusReads:()=>statusReads,setSht(bytes){sht.splice(0,6,...bytes);},range(mm){regs[0x1E]=mm>>8;regs[0x1F]=mm&0xFF;ready=true;},breakTof(on){tofBroken=on;}};
 }
+test('in a conversation, with the wheels still, the distance sensor is read every 0.5 s, otherwise at every turn (29 Nov 2026, measured on the robot: each reading held it about 20 ms)',async()=>{
+  const bus=pretendBus(),h=await launch({withLive:true,withVoice:true,verified:true,rover:bus.I2C,saved:[['rover',true]]});await h.flush();
+  let t=h.clock();const run=async ms=>{for(const end=t+ms;t<end;){t+=100;bus.range(800);h.time(t);h.tick();await h.flush();}};
+  await run(500);let before=bus.statusReads();await run(2000);const alone=bus.statusReads()-before;
+  // A conversation opened as on the robot (a long touch on the screen).
+  h.face.behavior.onLongTouch();await h.flush();await run(1000);assert.equal(h.voiceFake.active,true,'in a conversation');
+  before=bus.statusReads();await run(2000);const talking=bus.statusReads()-before;
+  assert.ok(alone>=18,'at every turn out of a conversation: '+alone);assert.ok(talking>=3&&talking<=5,'every half second in one: '+talking);
+  h.close();
+});
+test('the StickC on the rover tells its battery (29 Nov 2026: «C\'è modo di leggere la percentuale batteria dello stick C e mostrarla nell\'app?»): read on the rover\'s wires, every 30 s, on the log and to the iPhone',async()=>{
+  // A record as firmware/stickc/ponte makes it: 3.49 V, 5.19 V coming in, charging.
+  const record=new Uint8Array([0x53,0x43,1,0x3d,0x70,0x13,3489&255,3489>>8,3,0,5185&255,5185>>8,95,0,0,0,7,0]);let sum=0;for(let i=0;i<17;i++)sum+=record[i];record[17]=(sum&0xFF)^0xA5;
+  const lines=[],bus=pretendBus({stickc:record}),h=await launch({withLive:true,verified:true,rover:bus.I2C,saved:[['rover',true]],trace:x=>lines.push(x)});await h.flush();h.liveHooks.connected();
+  for(let i=0;i<3;i++){h.time(h.clock()+100);h.tick();await h.flush();}
+  assert.deepEqual(JSON.parse(JSON.stringify(h.liveHooks.stickc())),{v:3.49,pct:5,charging:true,powered:true});
+  assert.ok(lines.some(x=>/stickc 3\.49 V 5% charging powered, vbus 5185 mV \(rover or usb\), acin 3 mV, in 95 mA, out 0 mA/.test(x)),lines.filter(x=>/stickc/.test(x)).join(' / '));
+  const shown=lines.filter(x=>/stickc/.test(x)).length;
+  for(let i=0;i<350;i++){h.time(h.clock()+100);h.tick();await h.flush();}
+  assert.equal(lines.filter(x=>/stickc/.test(x)).length,shown,'the same reading is not written again');h.close();
+  // No StickC answering (the old program): nothing, and nothing goes wrong.
+  const none=pretendBus(),n=await launch({withLive:true,verified:true,rover:none.I2C,saved:[['rover',true]]});await n.flush();
+  for(let i=0;i<3;i++){n.time(n.clock()+100);n.tick();await n.flush();}
+  assert.equal(n.liveHooks.stickc(),undefined);n.close();
+});
 test('ENV III (15 Nov 2026): temperature and humidity read every 30 s go into the robot\'s status for the iPhone',async()=>{
   const {crc8}=await import('./climate-wire.js');
   const bus=pretendBus({climate:true});
@@ -1441,7 +1516,7 @@ test('«Inseguimento con rover» (15 Nov 2026): on only with the rover and the d
   const again=pretendBus(),r=await launch({withLive:true,verified:true,rover:again.I2C,saved:[['rover',true],['roverFollow',true]]});r.liveHooks.connected();
   assert.equal(r.liveHooks.roverFollowing(),true,'switched on before a restart: on again');r.close();
 });
-test('following with the rover and nobody in sight (15 Nov 2026: «se non mi vede il rover deve girarsi finché non mi vede»): the body turns, in one slow turn with the camera looking (16 Nov 2026), until a face or sleep',async()=>{
+test('following with the rover and nobody in sight: the rover stays, only the head looks around (owner, 27 Nov 2026: «togli il fatto che se non mi trovi il rover inizia a girare»; it turned since 15 Nov 2026)',async()=>{
   const bus=pretendBus(),r=bus.rover,h=await launch({withLive:true,verified:true,rover:bus.I2C,saved:[['rover',true]]});await h.flush();
   // The rover's own stop timers (rover-wire.js) fire when their time has passed.
   const due=new Map();
@@ -1450,24 +1525,9 @@ test('following with the rover and nobody in sight (15 Nov 2026: «se non mi ved
   let alone=0,seen=Infinity;Object.defineProperty(h.liveFake,'selfActive',{get:()=>true,configurable:true});
   Object.defineProperty(h.liveFake,'selfAloneMs',{get:()=>alone,configurable:true});Object.defineProperty(h.liveFake,'selfSeenMs',{get:()=>seen,configurable:true});
   assert.equal(h.liveHooks.bodySearch(),undefined,'following off: the head looks around by itself');
-  assert.equal(h.liveHooks.roverFollow(true),true);assert.equal(h.liveHooks.bodySearch(),0,'the body will look: the head stays');
-  const turning=()=>r.writes.filter(w=>w.slice(1).some(v=>v!==0)).length;
-  await cycle(2500);assert.equal(turning(),0,'just lost: it may come back');
-  const before=r.writes.length;
-  await cycle(900);assert.ok(turning()>=1,'3 s with nobody: the turn begins');assert.equal(h.liveHooks.bodyQuick(),true,'the quick detectors only');
-  assert.equal(h.liveHooks.headSettled(),true,'a slow turn: the camera goes on looking');
-  await cycle(7000);const turns=turning();assert.ok(turns>=15,`renewed all the while: ${turns}`);assert.equal(h.liveHooks.bodySearch(),1,'one turn, not steps');
-  const moves=r.writes.filter(w=>w.slice(1).some(v=>v!==0));assert.ok(moves.every(w=>String(w)===String(moves[0])),'always the same way, at the same speed');
-  assert.ok(moves[0].slice(1).every(v=>v===30||v===226),'slowly: '+moves[0]);
-  assert.ok(r.writes.slice(before).every(w=>w.slice(1).some(v=>v!==0)),'and never a stop on the way');
-  // A face: no more searching (the head, straight, and no distance yet: the body is still). It is at the right of the picture.
-  seen=100;h.liveFake.selfSide=-1;await cycle(3000);assert.equal(turning(),turns,'found: the search is over');assert.equal(h.liveHooks.headSettled(),true);
-  assert.ok(r.writes.at(-1).slice(1).every(v=>v===0),'stopped at the face');
-  // Lost again, and nobody for 30 s: asleep, the wheels rest.
-  seen=Infinity;await cycle(7000);const more=turning();assert.ok(more>turns,'lost again: it looks again');
-  const after=r.writes.filter(w=>w.slice(1).some(v=>v!==0)).at(-1);assert.notEqual(String(after),String(moves[0]),'it left by the right of the picture: the body turns the other way now');
-  assert.equal(String(after.slice(1).map(v=>(256-v)&0xFF)),String(moves[0].slice(1)),'the same turn, mirrored');
-  alone=31000;await cycle(6000);const asleep=turning();await cycle(6000);assert.equal(turning(),asleep,'asleep: no turn');assert.equal(h.liveHooks.bodySearch(),undefined);
+  assert.equal(h.liveHooks.roverFollow(true),true);assert.equal(h.liveHooks.bodySearch(),undefined,'the head looks around first (owner, 27 Nov 2026: «prima cerca con la testa»)');
+  const turning=()=>r.wheels.filter(w=>w.slice(1).some(v=>v!==0)).length;
+  await cycle(30000);assert.equal(turning(),0,'nobody for 30 s: the wheels never turn');assert.equal(h.liveHooks.bodySearch(),undefined,'the head looks around by itself');
   h.close();
 });
 test('following with the rover: an old distance moves nothing, also with the time of day far from the robot\'s clock; a sensor that stops answering is said and found again (code review, 15 Nov 2026)',async()=>{
@@ -1494,17 +1554,38 @@ test('following with the rover: an old distance moves nothing, also with the tim
   assert.deepEqual(h.preferences.filter(([key])=>key==='roverFollow').at(-1),['roverFollow',false]);assert.equal(h.liveHooks.roverFollowing(),false);
   h.close();
 });
+test('in a conversation (owner, 29 Nov 2026: «Non mi sente», «la bocca anche va a scatti»): the rover does not follow, and the head does not follow the face while Robottino speaks',async()=>{
+  const bus=pretendBus(),r=bus.rover,h=await launch({withLive:true,withVoice:true,verified:true,rover:bus.I2C,saved:[['rover',true]]});await h.flush();
+  const due=new Map();let feed=false;
+  const cycle=async ms=>{for(let t=0;t<ms;t+=50){h.time(h.clock()+50);if(feed)bus.range(1400);h.tick();for(const [id,timer] of [...h.timeouts])if(timer.ms>=KICK.ms&&timer.ms<=600){if(!due.has(id))due.set(id,h.clock()+timer.ms);else if(h.clock()>=due.get(id)){h.timeouts.delete(id);due.delete(id);timer.cb();}}await h.flush();}};
+  await arm(h);h.liveHooks.connected();
+  Object.defineProperty(h.liveFake,'selfActive',{get:()=>true,configurable:true});Object.defineProperty(h.liveFake,'selfAloneMs',{get:()=>0,configurable:true});Object.defineProperty(h.liveFake,'selfSeenMs',{get:()=>50,configurable:true});
+  assert.equal(h.liveHooks.look({y:0,p:0}),true);await cycle(1500);assert.equal(h.liveHooks.roverFollow(true),true);
+  const wheels=()=>r.wheels.filter(w=>w.length===5),going=w=>w.slice(1).every(v=>v>0&&v<128);
+  // A conversation opens (the head pressed): the rover stays where it is, the face 1.4 m away.
+  {const [touch]=h.touchListeners,t0=h.clock();touch({gesture:'press',intensity:3});h.time(t0+600);h.tick();h.time(t0+1100);h.tick();await h.flush();touch({gesture:'release'});await cycle(1000);}
+  assert.ok(h.voiceHooks,'a conversation');h.voiceFake.active=true;
+  feed=true;const from=wheels().length;await cycle(2000);
+  assert.equal(wheels().slice(from).filter(going).length,0,'no move of the wheels while talking with the owner');
+  // Robottino speaking: no new aim for the head; listening, it follows again.
+  h.voiceFake.speaking=true;assert.equal(h.liveHooks.aim({x:.25,y:.5,pose:h.liveHooks.headPose()}),false,'speaking: the head stays');
+  assert.equal(h.liveHooks.look({y:.2,p:0}),false);
+  h.voiceFake.speaking=false;assert.equal(h.liveHooks.aim({x:.25,y:.5,pose:h.liveHooks.headPose()}),true,'listening: it follows');
+  // The conversation over: following with the rover again.
+  h.voiceFake.active=false;await cycle(2500);assert.ok(wheels().slice(from).some(going),'after it, the rover follows again');
+  h.close();
+});
 test('following with the rover drives on without stopping while the sensor keeps saying far and the camera keeps looking; a turn sends the head back (16 Nov 2026: «ottimizza inseguimento con rover»)',async()=>{
   const bus=pretendBus(),r=bus.rover,h=await launch({withLive:true,verified:true,rover:bus.I2C,saved:[['rover',true]]});await h.flush();
   // The rover's own stop timers (rover-wire.js) fire when their time has passed, unless a renewal cleared them.
   const due=new Map();let mm=1400,feed=false;
-  const cycle=async ms=>{for(let t=0;t<ms;t+=50){h.time(h.clock()+50);if(feed)bus.range(Math.round(mm));h.tick();for(const [id,timer] of [...h.timeouts])if(timer.ms>=150&&timer.ms<=600){if(!due.has(id))due.set(id,h.clock()+timer.ms);else if(h.clock()>=due.get(id)){h.timeouts.delete(id);timer.cb();}}await h.flush();}};
+  const cycle=async ms=>{for(let t=0;t<ms;t+=50){h.time(h.clock()+50);if(feed)bus.range(Math.round(mm));h.tick();for(const [id,timer] of [...h.timeouts])if(timer.ms>=KICK.ms&&timer.ms<=600){if(!due.has(id))due.set(id,h.clock()+timer.ms);else if(h.clock()>=due.get(id)){h.timeouts.delete(id);timer.cb();}}await h.flush();}};
   await arm(h);
   Object.defineProperty(h.liveFake,'selfActive',{get:()=>true,configurable:true});Object.defineProperty(h.liveFake,'selfAloneMs',{get:()=>0,configurable:true});Object.defineProperty(h.liveFake,'selfSeenMs',{get:()=>50,configurable:true});
   const turned=[];h.liveFake.selfTurned=delta=>turned.push(delta);
   assert.equal(h.liveHooks.look({y:0,p:0}),true);await cycle(1500);
   assert.equal(h.liveHooks.roverFollow(true),true);
-  const wheels=()=>r.writes.filter(w=>w[0]===0&&w.length===5),going=w=>w.slice(1).every(v=>v>0&&v<128),stopped=w=>w.slice(1).every(v=>v===0);
+  const wheels=()=>r.wheels.filter(w=>w.length===5),going=w=>w.slice(1).every(v=>v>0&&v<128),stopped=w=>w.slice(1).every(v=>v===0);
   await cycle(1500);assert.equal(h.liveHooks.headSettled(),true,'the head is still');assert.equal(wheels().filter(going).length,0,'no distance yet');
   feed=true;await cycle(300);const from=wheels().length;
   assert.ok(going(wheels().at(-1)),'1.4 m in front: forward');assert.equal(wheels().at(-1)[1],50,'far: at the rover\'s limit');
@@ -1513,46 +1594,59 @@ test('following with the rover drives on without stopping while the sensor keeps
   assert.ok(run.length>=4,`renewed: ${run.length} writes in 2 s`);assert.ok(run.every(going),'and never a stop between them');
   assert.equal(h.liveHooks.headSettled(),true);
   // The place is reached (the band's far half): stopped there, by the sensor.
-  mm=660;await cycle(200);assert.ok(stopped(wheels().at(-1)),'arrived: stopped at once');
+  mm=760;await cycle(200);assert.ok(stopped(wheels().at(-1)),'arrived: stopped at once');
   const after=wheels().length;await cycle(2000);assert.equal(wheels().length,after,'and still, at the right distance');
   // The face goes to the robot's left: the head follows it there, then the body turns that way and the head is sent
   // back by as much; the camera waits while the body turns; what it remembers of the face is moved with the head.
   assert.equal(h.liveHooks.look({y:.5,p:-.3}),true);await cycle(1500);
   const turn=wheels().slice(after).find(w=>!stopped(w));
-  assert.ok(turn,'the body turns');assert.ok(turn[1]>0&&turn[1]<128&&turn[2]>127&&turn[3]===turn[1]&&turn[4]===turn[2],'on the spot, to the robot\'s left: '+turn);assert.equal(turn[1],50,'a wide turn, reckoned with the head arrived: at the rover\'s limit');
+  assert.ok(turn,'the body turns');assert.ok(turn[1]>127&&turn[2]>0&&turn[2]<128&&turn[3]===turn[1]&&turn[4]===turn[2],'on the spot, to the robot\'s left (anticlockwise seen from above): '+turn);assert.equal(turn[2],25,'a wide turn, reckoned with the head arrived: at the turns\' top speed');
   assert.equal(turned.length>=1,true);assert.ok(turned[0]<0&&turned[0]>=-25*Math.PI/180-.01,'the head back toward the middle, by at most the widest turn: '+turned[0]);
   h.close();
 });
-test('a turn toward the face is measured with the gyroscope in the head: it ends when the body has turned the angle, not when the clock says (16 Nov 2026: «La rotazione possiamo evitare di farla a scatti»)',async()=>{
-  // The pretend rover turns twice as fast as reckoned: 150° a second at 50 %. The gyroscope reads it about the
-  // vertical, which with the head 27° up is partly along the sensor's y and partly along its z (motion-sense.js).
+test('a turn toward the face: the head turns against the body at once, and the body\'s turn is the gyroscope (in the head) less the head\'s own; it stops when the body has turned what the head made up for (owner, 28 Nov 2026: «il rover gira da una parte e la testa dall\'altra»)',async()=>{
+  // The pretend rover turns twice as fast as reckoned. The gyroscope in the head reads the head's turn in the room:
+  // the body's, plus the head's own on its neck (it goes to each pose at 3 rad/s, 60 ms after it is sent).
   const up=27*Math.PI/180,G=9.80665,bus=pretendBus(),r=bus.rover,imu=fakeImu(),log=[];
   const h=await launch({withLive:true,verified:true,imu,trace:t=>{log.push(t);},rover:bus.I2C,saved:[['rover',true]]});await h.flush();
-  const due=new Map(),wheels=()=>r.writes.filter(w=>w[0]===0&&w.length===5),stopped=w=>w.slice(1).every(v=>v===0);let jitter=0,body=0,first;
+  const due=new Map(),wheels=()=>r.wheels.filter(w=>w.length===5),stopped=w=>w.slice(1).every(v=>v===0);
+  let jitter=0,body=0,neck=0,aim=0,aimAt=0,poses=0,watching=false,firstBody,firstNeck,wheelsAt,counterAt;
   const cycle=async ms=>{for(let t=0;t<ms;t+=25){
     h.time(h.clock()+25);
-    const last=wheels().at(-1),turning=!!last&&!stopped(last),rate=turning?150:0;if(turning)body+=150*.025;else if(body>0)first??=body; // first: what the first turn came to
-    // A reading every 100 ms, never quite the same twice.
-    if(h.clock()%100===0){jitter=(jitter+1)%7;imu.reading={accelerometer:{x:0,y:G*Math.cos(up),z:G*Math.sin(up)},gyroscope:{x:.01*jitter,y:rate*Math.cos(up),z:rate*Math.sin(up)}};}
-    h.tick();for(const [id,timer] of [...h.timeouts])if(timer.ms>=150&&timer.ms<=600){if(!due.has(id))due.set(id,h.clock()+timer.ms);else if(h.clock()>=due.get(id)){h.timeouts.delete(id);timer.cb();}}await h.flush();}};
+    if(h.poses.length!==poses){poses=h.poses.length;aim=h.poses.at(-1).rotation.y*180/Math.PI;aimAt=h.clock();}
+    const last=wheels().at(-1),left=!!last&&!stopped(last)&&last[1]>127,right=!!last&&!stopped(last)&&last[1]>0&&last[1]<128;
+    if(watching&&(left||right)&&wheelsAt===undefined)wheelsAt=h.clock(); // the first moment the wheels turn
+    if(watching&&counterAt===undefined&&aimAt===h.clock()&&aim<headAt-1)counterAt=h.clock(); // the head sent against them
+    const bodyRate=left?150:right?-150:0;body+=bodyRate*.025;if(watching&&firstBody===undefined&&body!==0&&!bodyRate){firstBody=body;firstNeck=neck;}
+    let neckRate=0;if(h.clock()-aimAt>=0&&Math.abs(aim-neck)>.5){neckRate=Math.sign(aim-neck)*172;neck+=neckRate*.025;if(Math.sign(aim-neck)!==Math.sign(neckRate))neck=aim;}
+    const rate=bodyRate+neckRate;
+    if(h.clock()%50===0){jitter=(jitter+1)%7;imu.reading={accelerometer:{x:0,y:G*Math.cos(up),z:G*Math.sin(up)},gyroscope:{x:.01*jitter,y:rate*Math.cos(up),z:rate*Math.sin(up)}};}
+    h.tick();for(const [id,timer] of [...h.timeouts])if(timer.ms>=KICK.ms&&timer.ms<=600){if(!due.has(id))due.set(id,h.clock()+timer.ms);else if(h.clock()>=due.get(id)){h.timeouts.delete(id);timer.cb();}}await h.flush();}};
   await arm(h);
   Object.defineProperty(h.liveFake,'selfActive',{get:()=>true,configurable:true});Object.defineProperty(h.liveFake,'selfAloneMs',{get:()=>0,configurable:true});Object.defineProperty(h.liveFake,'selfSeenMs',{get:()=>50,configurable:true});
   const turned=[];h.liveFake.selfTurned=delta=>turned.push(delta);
-  assert.equal(h.liveHooks.roverFollow(true),true);await cycle(1500);
-  // The face 57° to the robot's left: the head goes there, then the body turns 46° (turnShare) in one move.
-  assert.equal(h.liveHooks.look({y:1,p:-.3}),true);const from=wheels().length;await cycle(2500);
+  // The face 57° to the robot's left: the head is there, then the body turns toward it.
+  assert.equal(h.liveHooks.look({y:1,p:-.3}),true);await cycle(1500);
+  const headAt=h.poses.at(-1).rotation.y*180/Math.PI;body=0;neck=headAt;aim=headAt;
+  assert.equal(h.liveHooks.roverFollow(true),true);const from=wheels().length;watching=true;await cycle(2500);
   const moves=wheels().slice(from),end=moves.findIndex(stopped);
-  assert.ok(end>=1,'the turn, then its stop');assert.ok(moves.slice(0,end).every(w=>w[1]===50&&w[2]===206),'one turn to the robot\'s left at the rover\'s limit, renewed or not, never stopped on the way: '+moves.slice(0,end).join(' | '));
-  assert.ok(first>=36&&first<=56,`the body turned ${first}° for 46°, though twice as fast as reckoned (by the clock it would have turned 50° and thought them 25°)`);
-  assert.ok(turned.length>=1);assert.ok(turned[0]<0&&Math.abs(-turned[0]*180/Math.PI-first)<=14,`the head back by what the gyroscope measured: ${Math.round(-turned[0]*180/Math.PI)}° for ${first}°`);
-  assert.match(log.find(line=>/rover follow turned/.test(line)),/turned \d+ deg in \d+ ms measured/,'on the log, for the first trial on the real rover');
+  assert.ok(end>=1,'the turn, then its stop');assert.ok(moves.slice(0,end).every(w=>w[1]===231&&w[2]===25),'one turn to the robot\'s left, never stopped on the way: '+moves.slice(0,end).join(' | '));
+  const counter=log.find(l=>/rover follow counter head/.test(l));assert.match(counter,/sent/,'the head sent against the body at once');
+  // At once (owner, 28 Nov 2026: «deve andare in direzione opposta al rover appena il rover gira per inseguirmi»): the
+  // head's command reaches the servos in the same turn of the loop as the wheels' first one, not after.
+  assert.ok(wheelsAt!==undefined&&counterAt!==undefined&&counterAt<=wheelsAt,`head against the body at ${counterAt} ms, wheels at ${wheelsAt} ms`);
+  const [,a,b]=counter.match(/head (-?\d+)>(-?\d+) deg/),plan=Number(a)-Number(b);
+  const line=log.find(l=>/rover follow turned/.test(l));assert.match(line,/measured, head against it/,'measured: '+line);
+  const firstTurn=Math.round(firstBody);
+  assert.ok(Math.abs(firstTurn-plan)<=12,`the body turned ${firstTurn}° for the ${plan}° the head made up for (twice as fast as reckoned): ${line}`);
+  assert.ok(Math.abs(headAt-firstTurn-firstNeck)<=14,`the camera still where the face was: head ${Math.round(firstNeck)}°, body ${firstTurn}°, face at ${Math.round(headAt)}°`);
   h.close();
 });
 test('obstacle sensor (15 Nov 2026: «possiamo fare sensore ostacoli»): never forward with something within 25 cm, a move forward stops when it appears; the other moves and a rover without the sensor as before',async()=>{
   const bus=pretendBus(),r=bus.rover,h=await launch({withLive:true,withVoice:true,verified:true,rover:bus.I2C,saved:[['rover',true]]});await h.flush();
   const cycle=async ms=>{for(let t=0;t<ms;t+=100){h.time(h.clock()+100);h.tick();await h.flush();}};
   const talk=async robot=>{const [touch]=robot.touchListeners,t0=robot.clock();touch({gesture:'press',intensity:3});robot.time(t0+600);robot.tick();robot.time(t0+1100);robot.tick();await robot.flush();touch({gesture:'release'});for(let t=0;t<1000;t+=100){robot.time(robot.clock()+100);robot.tick();await robot.flush();}};
-  await talk(h);h.voiceHooks.head({direction:'center'});await cycle(1500);const moving=()=>r.writes.at(-1).slice(1).some(v=>v!==0);
+  await talk(h);h.voiceHooks.head({direction:'center'});await cycle(1500);const moving=()=>r.wheels.at(-1).slice(1).some(v=>v!==0);
   // Something 15 cm in front: no step forward, from the agent's tool and from the user's own words; back and turns go.
   bus.range(150);await cycle(100);
   assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'rover',move:'forward',ms:1000}))),{ok:false,code:'obstacle'});assert.equal(moving(),false);
@@ -1578,7 +1672,7 @@ test('obstacle sensor (15 Nov 2026: «possiamo fare sensore ostacoli»): never f
   h.close();
   // No distance sensor on the wire: the rover moves as before.
   const bare=pretendRover(),n=await launch({withVoice:true,verified:true,rover:bare.I2C,saved:[['rover',true]]});await n.flush();await talk(n);n.voiceHooks.head({direction:'center'});for(let i=0;i<15;i++){n.time(n.clock()+100);n.tick();await n.flush();}
-  n.voiceHooks.rover({move:'forward'});assert.ok(bare.writes.at(-1).slice(1).some(v=>v!==0),'no sensor: forward as before');n.close();
+  n.voiceHooks.rover({move:'forward'});assert.ok(bare.wheels.at(-1).slice(1).some(v=>v!==0),'no sensor: forward as before');n.close();
 });
 test('hand gestures from the iPhone (15 Nov 2026: «riconosci i gesti»): thumbs change the face for a while and are answered with a laugh or a sad sound, an open hand stops the rover, a wave is greeted, two fingers dance; each once',async()=>{
   const r=pretendRover(),h=await launch({withLive:true,verified:true,rover:r.I2C,saved:[['rover',true]]});await h.flush();
@@ -1592,9 +1686,11 @@ test('hand gestures from the iPhone (15 Nov 2026: «riconosci i gesti»): thumbs
   assert.equal(h.liveHooks.gesture('thumbsUp'),true);await h.flush();assert.deepEqual(emotions().slice(before),[3],'the same gesture again at once: one gesture');assert.equal(sounds().length,heard+1,'one laugh');
   await cycle(6000);assert.notEqual(emotions().at(-1),3,'after 5 s the usual face is back');
   before=emotions().length;heard=sounds().length;assert.equal(h.liveHooks.gesture('thumbsDown'),true);await h.flush();assert.equal(emotions().slice(before)[0],2,'sad');assert.deepEqual(sounds().slice(heard),['oh-uffa.bin'],'«Oh-oh-oh, uffa.»');await cycle(6000);
-  // An open hand held still: the wheels stop, and it says so.
-  assert.equal(h.liveHooks.rover('turnLeft',1000),true);assert.ok(r.writes.at(-1).slice(1).some(v=>v!==0),'turning');
-  assert.equal(h.liveHooks.gesture('palm'),true);assert.deepEqual(r.writes.at(-1),[0,0,0,0,0],'stopped');assert.equal(h.balloons.at(-1),'Fermo.');
+  // An open hand (owner, 28 Nov 2026: the K210's picture, held still or coming nearer, in a conversation or not): the
+  // Force, its scared face and the head thrown back. Until then it stopped the rover («Fermo.»).
+  before=emotions().length;const posesBefore=h.poses.length;
+  assert.equal(h.liveHooks.gesture('palm'),true);await cycle(300);assert.ok(emotions().slice(before).includes(SCARED_FACE),'the Force\'s scared face');
+  assert.ok(h.poses.slice(posesBefore).some(p=>p.rotation.p<-.15),'the head thrown back');assert.notEqual(h.balloons.at(-1),'Fermo.');
   // Two fingers: the dance, with the checks of a spoken «balla».
   await cycle(3000);const poses=h.poses.length;
   assert.equal(h.liveHooks.gesture('victory'),true);await cycle(1500);assert.ok(h.poses.length>poses,'dancing');
@@ -1607,6 +1703,31 @@ test('hand gestures from the iPhone (15 Nov 2026: «riconosci i gesti»): thumbs
   assert.equal(still.liveHooks.gesture('victory'),false,'motions off: no dance, and not acknowledged');assert.equal(still.balloons.at(-1),'Ora non posso ballare.');
   assert.deepEqual(still.faceCalls.filter(c=>c[0]==='hand').at(-1),['hand','victory'],'the icon all the same: the gesture was seen (23 Nov 2026)');
   assert.equal(still.liveHooks.gesture('palm'),true,'no rover: nothing to stop, still done');still.close();
+  // No Force following the hand (here no distance sensor): the open hand still stops the wheels (code review, 28 Nov 2026).
+  const wheels=pretendRover(),moving=await launch({withLive:true,verified:true,rover:wheels.I2C,saved:[['rover',true]]});await moving.flush();await arm(moving);moving.liveHooks.connected();
+  assert.equal(moving.liveHooks.rover('turnLeft',1000),true);assert.ok(wheels.wheels.at(-1).slice(1).some(v=>v!==0),'turning');
+  assert.equal(moving.liveHooks.gesture('palm'),true);assert.deepEqual(wheels.wheels.at(-1),[0,0,0,0,0],'stopped');moving.close();
+});
+test('the Force switched off from the iPhone (29 Nov 2026, «In app metti un selettore per abilitare e disabilitare la forza»): saved, no recoil from an open hand, the wheels still stop; on again, as before',async()=>{
+  const wheels=pretendRover(),lines=[],h=await launch({withLive:true,verified:true,rover:wheels.I2C,saved:[['rover',true]],trace:x=>lines.push(x)});await h.flush();
+  const cycle=async ms=>{for(let t=0;t<ms;t+=100){h.time(h.clock()+100);h.tick();for(const [id,timer] of [...h.timeouts])if(timer.ms===50){h.timeouts.delete(id);timer.cb();}await h.flush();}};
+  await arm(h);await cycle(1000);h.liveHooks.connected();
+  const emotions=()=>h.faceCalls.filter(([name])=>name==='emotion').map(([,value])=>value);
+  assert.equal(h.liveHooks.forceOn(),true,'on unless switched off');
+  const hellos=h.hellos();assert.equal(h.liveHooks.force(false),true);assert.equal(h.liveHooks.forceOn(),false);
+  assert.deepEqual(h.preferences.filter(([key])=>key==='force').at(-1),['force',false]);assert.ok(h.hellos()>hellos,'the iPhone told');assert.equal(h.balloons.at(-1),'Forza: spenta.');
+  await cycle(3000);
+  assert.equal(h.liveHooks.rover('turnLeft',1000),true);assert.ok(wheels.wheels.at(-1).slice(1).some(v=>v!==0),'turning');
+  let before=emotions().length;const poses=h.poses.length;
+  assert.equal(h.liveHooks.gesture('palm'),true);await cycle(300);
+  assert.ok(!emotions().slice(before).includes(SCARED_FACE),'no scared face');assert.ok(!h.poses.slice(poses).some(p=>p.rotation.p<-.15),'no head thrown back');
+  assert.deepEqual(wheels.wheels.at(-1),[0,0,0,0,0],'the wheels still stop');assert.ok(lines.some(x=>/ignored: the Force is off/.test(x)));
+  // On again: the Force as before.
+  await cycle(6000);assert.equal(h.liveHooks.force(true),true);assert.equal(h.liveHooks.forceOn(),true);await cycle(1000);
+  before=emotions().length;assert.equal(h.liveHooks.gesture('palm'),true);await cycle(300);assert.ok(emotions().slice(before).includes(SCARED_FACE),'the scared face again');
+  h.close();
+  // Saved: off after a restart too.
+  const again=await launch({withLive:true,verified:true,saved:[['force',false]]});await again.flush();assert.equal(again.liveHooks.forceOn(),false);again.close();
 });
 test('what else the iPhone sees (15 Nov 2026: «riconoscere chi sei, capire l\'espressione, riconoscere oggetti»): the owner greeted by name, a smile answered, a thing named; nothing in a conversation',async()=>{
   const h=await launch({withLive:true,withVoice:true,verified:true});await h.flush();
@@ -1664,26 +1785,151 @@ test('Rover: off unless switched on; kept only if it answers on Port A; «Prova 
   const item=label=>h.panels.at(-1).items.find(i=>i.label===label);
   h.buttons.get('robottino:menu')();assert.equal(item('Prova rover'),undefined);item('Rover: no').action();await h.flush();
   assert.deepEqual({data:r.lines[0].options.data,clock:r.lines[0].options.clock,address:r.lines[0].options.address},{data:2,clock:1,address:0x38});
-  assert.deepEqual(r.writes,[[0,0,0,0,0]],'first a stop');assert.deepEqual(h.preferences.filter(([key])=>key==='rover'),[['rover',true]]);
+  assert.deepEqual(r.writes,[[0,0,0,0,0],[0x10,15]],'first a stop, then the gripper open (27 Nov 2026)');assert.deepEqual(h.preferences.filter(([key])=>key==='rover'),[['rover',true]]);
   assert.ok(shown.includes('Rover: collegato.'));
   h.buttons.get('robottino:menu')();assert.ok(item('Chiudi'));assert.equal(item('Prova duplex'),undefined);item('Prova rover').action();await h.flush();
-  assert.equal(r.writes.length,2);assert.ok(r.writes[1].slice(1).some(v=>v!==0),'the wheels turn');
+  assert.equal(r.writes.length,3);assert.ok(r.writes[2].slice(1).some(v=>v!==0),'the wheels turn');
   const stop=[...h.timeouts].find(([,t])=>t.ms===600);assert.ok(stop,'stopped by the robot after 600 ms');h.timeouts.delete(stop[0]);stop[1].cb();
-  assert.deepEqual(r.writes.at(-1),[0,0,0,0,0]);
+  assert.deepEqual(r.wheels.at(-1),[0,0,0,0,0]);
   h.buttons.get('robottino:menu')();item('Rover: sì').action();await h.flush();
   assert.equal(r.lines[0].closed,true,'switched off: the port is given back');assert.deepEqual(h.preferences.filter(([key])=>key==='rover').at(-1),['rover',false]);
   h.close();
 });
-test('Rover: not answering, the choice is not kept; switched on before, it opens with Robottino and is stopped when it closes',async()=>{
+test('Rover: not answering, it is looked for (menu «cerco…», 26 Nov 2026), and touching it then switches it off; switched on before, it opens with Robottino and is stopped when it closes',async()=>{
   let r=pretendRover({answers:false}),h=await launch({rover:r.I2C}),shown=[];
   h.face.behavior.showMessage=(_face,text)=>shown.push(text);h.face.behavior.hideMessage=()=>{};
   h.buttons.get('robottino:menu')();h.panels.at(-1).items.find(i=>i.label==='Rover: no').action();await h.flush();
-  assert.ok(shown.some(text=>/non risponde sulla porta A/.test(text)));assert.equal(r.lines[0].closed,true);
-  assert.equal(h.preferences.filter(([key])=>key==='rover').length,0,'the choice is not kept');
+  assert.ok(shown.some(text=>/non risponde sulla porta A.*lo cerco/.test(text)));assert.equal(r.lines[0].closed,true);
+  assert.deepEqual(h.preferences.filter(([key])=>key==='rover').at(-1)?.[1],true,'«sì» is kept: it is looked for');
+  h.buttons.get('robottino:menu')();h.panels.at(-1).items.find(i=>i.label==='Rover: cerco…').action();await h.flush();
+  assert.deepEqual(h.preferences.filter(([key])=>key==='rover').at(-1)?.[1],false,'touched while looking: off');
   h.buttons.get('robottino:menu')();assert.ok(h.panels.at(-1).items.some(i=>i.label==='Rover: no'));h.close();
   r=pretendRover();h=await launch({rover:r.I2C,saved:[['rover',true]]});await h.flush();
   assert.equal(r.lines.length,1,'switched on before: opened at once');
-  h.close();assert.deepEqual(r.writes.at(-1),[0,0,0,0,0]);assert.equal(r.lines[0].closed,true);
+  h.close();assert.deepEqual(r.wheels.at(-1),[0,0,0,0,0]);assert.equal(r.lines[0].closed,true);
+});
+test('«cerca la tazza» as Looi (28 Nov 2026): the head view by view, one question a row, a check, back to the owner, the photo full screen, then the face',async()=>{
+  const lines=[],h=await launch({withLive:true,withVoice:true,verified:true,trace:x=>lines.push(x)});await arm(h);h.liveHooks.connected();
+  const shots=[],asked=[],shown=[],numbered=[],captions=[];let hidden=0;
+  {const [touch]=h.touchListeners,t0=h.clock();touch({gesture:'press',intensity:3});h.time(t0+600);h.tick();h.time(t0+1100);h.tick();await h.flush();touch({gesture:'release'});for(let t=0;t<1000;t+=100){h.time(h.clock()+100);h.tick();await h.flush();}}
+  assert.ok(h.voiceHooks,'a conversation');
+  Object.assign(h.voiceFake,{active:true,find(message){if(message.view)numbered.push(message.view);else asked.push(JSON.parse(JSON.stringify(message)));return true;},picture(){return true;}});
+  Object.assign(h.liveFake,{snapshot:async(_sink,keep)=>{shots.push(numbered.length?!!keep:'not announced');return true;},takePhoto:()=>({width:160,height:120,pixels:new ArrayBuffer(38400)}),showPhoto(photo,caption){shown.push(photo);captions.push(caption);return true;},hidePhoto(){hidden++;}});
+  const cycle=async ms=>{for(let t=0;t<ms;t+=100){h.time(h.clock()+100);h.tick();h.finishPose();h.confirmPose();await h.flush();}};
+  assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'find',object:'tazza'}))),{ok:true});
+  assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'find',object:'chiavi'}))),{ok:false,code:'busy'},'one search at a time');
+  const posesBefore=h.poses.length;await cycle(8000);
+  assert.equal(shots.length,5,'five views of the first row');assert.ok(h.poses.length>posesBefore,'the head moves for them');
+  assert.deepEqual(asked,[{look:true,views:5,ids:[1,2,3,4,5],id:1}],'one question for the row, about its five pictures, numbered');
+  assert.deepEqual(numbered,[1,2,3,4,5],'each picture\'s number told to the service before it (third review, 28 Nov 2026)');
+  // Meanwhile what would move the head or the body, or take a picture, waits (code review, 28 Nov 2026).
+  for(const tool of [{tool:'dance'},{tool:'see'},{tool:'head',direction:'left'}])assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool(tool))),{ok:false,code:'busy'},tool.tool);
+  assert.equal(h.voiceHooks.explore('start'),false,'no exploring in a search');
+  // A late answer to another question is dropped.
+  h.voiceHooks.findAnswer({type:'find',tile:0,x:.5,y:.5,id:7});await cycle(300);assert.equal(asked.length,1,'not taken');
+  h.voiceHooks.findAnswer({type:'find',tile:1,x:.5,y:.5});await cycle(3000);
+  assert.deepEqual(shots.at(-1),true,'turned to it: a picture kept for the screen');assert.equal(asked.length,2);assert.deepEqual(asked[1].ids,[numbered.at(-1)],'the check asks for its own picture');
+  h.voiceHooks.findAnswer({type:'find',tile:0,x:.5,y:.5,text:'Tazza rossa sul tavolo'});await cycle(3000);
+  assert.equal(shown.length,1,'back to the owner: the photo on the screen');assert.deepEqual(captions,['Tazza rossa sul tavolo'],'with the description under it');assert.deepEqual(asked.at(-1),{on:false,found:true,shown:true},'and the agent says it');
+  const hiddenBefore=hidden;await cycle(4000);assert.equal(hidden,hiddenBefore,'still on the screen before 8 s');
+  await cycle(5000);assert.ok(hidden>hiddenBefore,'after 8 s the face comes back (owner, 2 Dec 2026: «fai 8»)');
+  assert.ok(lines.some(x=>x.includes('find start "tazza"')));
+  // Not found: back to the owner, the agent told, nothing shown.
+  asked.length=0;assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'find',object:'chiavi'}))),{ok:true});
+  await cycle(8000);h.voiceHooks.findAnswer({type:'find',tile:null});await cycle(8000);h.voiceHooks.findAnswer({type:'find',error:'quota'});await cycle(3000);
+  assert.deepEqual(asked.at(-1),{on:false,found:false});assert.equal(shown.length,1);
+  // Found, but the photo cannot go on the screen (the iPhone's image is there): the agent is told it is not shown.
+  h.liveFake.showPhoto=()=>false;asked.length=0;assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'find',object:'penna'}))),{ok:true});
+  await cycle(8000);h.voiceHooks.findAnswer({type:'find',tile:0,x:.5,y:.5});await cycle(3000);h.voiceHooks.findAnswer({type:'find',tile:0,x:.5,y:.5});await cycle(3000);
+  assert.deepEqual(asked.at(-1),{on:false,found:true,shown:false},'never «guarda lo schermo» for a photo not shown');await cycle(21000);
+  // The conversation ends during a search: back to the owner once, then over (code review, 28 Nov 2026: it went back
+  // and forth for ever, holding face following and every later search).
+  asked.length=0;await h.voiceHooks.tool({tool:'find',object:'penna'});await cycle(1000);h.voiceFake.active=false;const from=lines.length;await cycle(3000);
+  assert.equal(asked.filter(m=>m.look).length,0);
+  const after=lines.slice(from);assert.ok(after.some(x=>x.includes('find end')),'the search is over');assert.ok(after.filter(x=>/find look/.test(x)).length<=1,'one way back');
+  h.close();
+});
+test('«cerca la bottiglia» with the robot following the face (29 Nov 2026, 13:36: none of the views reached the servos, the head stayed on the owner)',async()=>{
+  const h=await launch({withLive:true,withVoice:true,verified:true});await arm(h);h.liveHooks.connected();
+  Object.defineProperty(h.liveFake,'selfActive',{get:()=>true,configurable:true});Object.defineProperty(h.liveFake,'selfAloneMs',{get:()=>0,configurable:true});
+  h.face.behavior.onLongTouch();await h.flush();for(let t=0;t<1000;t+=100){h.time(h.clock()+100);h.tick();await h.flush();}
+  Object.assign(h.voiceFake,{active:true,find(){return true;},picture(){return true;}});
+  Object.assign(h.liveFake,{snapshot:async()=>true,takePhoto:()=>undefined,showPhoto(){return true;},hidePhoto(){}});
+  const cycle=async ms=>{for(let t=0;t<ms;t+=100){h.time(h.clock()+100);h.tick();h.finishPose();h.confirmPose();await h.flush();}};
+  assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'find',object:'bottiglia'}))),{ok:true});
+  const before=h.poses.length;await cycle(3000);
+  const yaws=h.poses.slice(before).map(pose=>Math.round(pose.rotation.y*180/Math.PI));
+  assert.ok(yaws.some(yaw=>yaw>=60),'the head turns toward the first view (80°): '+yaws.join(','));h.close();
+});
+test('«cerca» with the rover (owner, 29 Nov 2026, 15:28: «usiamo anche il robot. Il rover.»): the body turns a quarter at a time, round at the desk and back higher, and ends facing the owner',async()=>{
+  const bus=pretendBus(),lines=[],h=await launch({withLive:true,withVoice:true,verified:true,rover:bus.I2C,saved:[['rover',true]],trace:x=>lines.push(x)});await h.flush();await arm(h);h.liveHooks.connected();
+  const asked=[],numbered=[];
+  {const [touch]=h.touchListeners,t0=h.clock();touch({gesture:'press',intensity:3});h.time(t0+600);h.tick();h.time(t0+1100);h.tick();await h.flush();touch({gesture:'release'});for(let t=0;t<1000;t+=100){h.time(h.clock()+100);h.tick();await h.flush();}}
+  Object.assign(h.voiceFake,{active:true,find(message){if(message.view)numbered.push(message.view);else asked.push(JSON.parse(JSON.stringify(message)));return true;},picture(){return true;}});
+  Object.assign(h.liveFake,{snapshot:async()=>true,takePhoto:()=>({width:160,height:120,pixels:new ArrayBuffer(38400)}),showPhoto(){return true;},hidePhoto(){}});
+  const cycle=async ms=>{for(let t=0;t<ms;t+=100){h.time(h.clock()+100);bus.range(1500);h.tick();h.finishPose();h.confirmPose();await h.flush();}};
+  const answer=async()=>{for(let i=0;i<200&&!asked.some(m=>m.look&&!m.answered);i++)await cycle(100);const q=asked.find(m=>m.look&&!m.answered);q.answered=true;h.voiceHooks.findAnswer({type:'find',tile:null,id:q.id});};
+  assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'find',object:'bottiglia'}))),{ok:true});
+  assert.ok(lines.some(x=>x.includes('find start "bottiglia" (with the rover)')));
+  for(let i=0;i<4;i++)await answer();
+  for(let i=0;i<300&&!asked.some(m=>m.on===false);i++)await cycle(100);
+  const turns=lines.filter(x=>/find body (turned|stopped)/.test(x));assert.equal(turns.length,6,turns.join(''));
+  const quarter=x=>{const m=/find body turned (-?\d+) of (-?[\d.]+) deg/.exec(x);return m&&[+m[1],+m[2]];};
+  for(const [i,x] of turns.entries()){const [did,wanted]=quarter(x)??[];const sign=i<3?1:-1;assert.ok(did*sign>=80&&did*sign<=100&&wanted*sign>=80&&wanted*sign<=100,x);}
+  assert.ok(lines.some(x=>/rover turnLeft/.test(x)),'the wheels turn the body');assert.ok(lines.some(x=>/rover turnRight/.test(x)),'and back the other way');
+  assert.deepEqual(asked.filter(m=>m.look).map(m=>m.views),[4,4,4,4],'one question every two stops');
+  assert.deepEqual(asked.at(-1),{on:false,found:false});
+  assert.equal(numbered.length,16,'two views at each of four stops, at two heights');
+  h.close();
+});
+test('«cerca» with wheels that hum and hardly turn (owner, 29 Nov 2026, 20:26: «sento ronzare molto i motori. Continuano a ronzare per un bel po’»): the speed goes up a step at a time, never past the top, and the next turn the same way starts there',async()=>{
+  // The pretend body turns only from 35 % (the turn back of 20:26: 74° in 9 s at 25 %); the gyroscope in the head sees it.
+  const up=7*Math.PI/180,G=9.80665,bus=pretendBus(),r=bus.rover,imu=fakeImu(),lines=[]; // the head level, as in the first round (motion-sense.js: the sensor 7° above the pitch)
+  const h=await launch({withLive:true,withVoice:true,verified:true,imu,rover:bus.I2C,saved:[['rover',true]],trace:x=>lines.push(x)});await h.flush();await arm(h);h.liveHooks.connected();
+  const asked=[],due=new Map(),s8=v=>v>127?v-256:v,wheels=()=>r.wheels.filter(w=>w.length===5);
+  {const [touch]=h.touchListeners,t0=h.clock();touch({gesture:'press',intensity:3});h.time(t0+600);h.tick();h.time(t0+1100);h.tick();await h.flush();touch({gesture:'release'});for(let t=0;t<1000;t+=100){h.time(h.clock()+100);h.tick();await h.flush();}}
+  Object.assign(h.voiceFake,{active:true,find(message){if(!message.view)asked.push(JSON.parse(JSON.stringify(message)));return true;},picture(){return true;}});
+  Object.assign(h.liveFake,{snapshot:async()=>true,takePhoto:()=>undefined,showPhoto(){return true;},hidePhoto(){}});
+  const speeds=[];let jitter=0;
+  const cycle=async ms=>{for(let t=0;t<ms;t+=25){
+    h.time(h.clock()+25);bus.range(1500);
+    const last=wheels().at(-1),speed=last?Math.abs(s8(last[1])):0;if(speed&&speed!==speeds.at(-1))speeds.push(speed);
+    const rate=speed>=35?Math.sign(-s8(last[1]))*90:0; // + left: the first wheel backwards
+    if(h.clock()%50===0){jitter=(jitter+1)%7;imu.reading={accelerometer:{x:0,y:G*Math.cos(up),z:G*Math.sin(up)},gyroscope:{x:.01*jitter,y:rate*Math.cos(up),z:rate*Math.sin(up)}};} // a live reading changes a little
+    h.tick();h.finishPose();h.confirmPose();
+    for(const [id,timer] of [...h.timeouts])if(timer.ms>=KICK.ms&&timer.ms<=1000){if(!due.has(id))due.set(id,h.clock()+timer.ms);else if(h.clock()>=due.get(id)){h.timeouts.delete(id);timer.cb();}}
+    await h.flush();}};
+  const until=async test=>{for(let i=0;i<400&&!test();i++)await cycle(100);assert.ok(test(),lines.filter(x=>/find/.test(x)).join(''));};
+  assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'find',object:'bottiglia'}))),{ok:true});
+  await until(()=>lines.some(x=>/find body (turned|stopped)/.test(x)));
+  const first=lines.findIndex(x=>/find body (turned|stopped)/.test(x));
+  assert.deepEqual(lines.slice(0,first).filter(x=>/find body slow/.test(x)).map(x=>x.trim().split(' ').at(-1)),['30','35'],'up a step at a time while it hardly turns');
+  assert.match(lines[first],/find body turned (8\d|9\d|10\d) of 90 deg in \d+ ms at 35 %/);
+  assert.ok(speeds.every(v=>v<=40),'never past the top: '+speeds.join(','));
+  // The question of the first two stops, nothing there: on to the next stop, the same way, at 35 % from the start.
+  await until(()=>asked.some(m=>m.look));h.voiceHooks.findAnswer({type:'find',tile:null,id:asked.find(m=>m.look).id});
+  await until(()=>lines.filter(x=>/find body (turned|stopped)/.test(x)).length>=2);
+  const second=lines.findLastIndex(x=>/find body (turned|stopped)/.test(x));
+  assert.equal(lines.slice(first+1,second).filter(x=>/find body slow/.test(x)).length,0,'no hum before the second turn');
+  assert.match(lines[second],/find body turned (8\d|9\d|10\d) of -?\d+(\.\d+)? deg in \d+ ms at 35 %/);
+  h.close();
+});
+test('«cerca» a thing too low for the head (owner, 29 Nov 2026, 21:20, «Rover indietro di poco»): the rover backs off, then the check\'s photo; the answer\'s place goes on the log',async()=>{
+  const bus=pretendBus(),lines=[],h=await launch({withLive:true,withVoice:true,verified:true,rover:bus.I2C,saved:[['rover',true]],trace:x=>lines.push(x)});await h.flush();await arm(h);h.liveHooks.connected();
+  const asked=[];
+  {const [touch]=h.touchListeners,t0=h.clock();touch({gesture:'press',intensity:3});h.time(t0+600);h.tick();h.time(t0+1100);h.tick();await h.flush();touch({gesture:'release'});for(let t=0;t<1000;t+=100){h.time(h.clock()+100);h.tick();await h.flush();}}
+  Object.assign(h.voiceFake,{active:true,find(message){if(!message.view)asked.push(JSON.parse(JSON.stringify(message)));return true;},picture(){return true;}});
+  Object.assign(h.liveFake,{snapshot:async()=>true,takePhoto:()=>({width:160,height:120,pixels:new ArrayBuffer(38400)}),showPhoto(){return true;},hidePhoto(){}});
+  const cycle=async ms=>{for(let t=0;t<ms;t+=100){h.time(h.clock()+100);bus.range(1500);h.tick();h.finishPose();h.confirmPose();await h.flush();}};
+  assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'find',object:'mouse'}))),{ok:true});
+  for(let i=0;i<300&&!asked.some(m=>m.look);i++)await cycle(100);
+  h.voiceHooks.findAnswer({type:'find',tile:1,x:.5,y:.95,id:asked.find(m=>m.look).id});
+  for(let i=0;i<60&&!lines.some(x=>/rover back/.test(x));i++)await cycle(100);
+  assert.ok(lines.some(x=>/find answer 1 at 0\.50,0\.95/.test(x)),'the place on the log');
+  const back=lines.findIndex(x=>/rover back 800 ms/.test(x));assert.ok(back>=0,lines.filter(x=>/find|rover/.test(x)).join(''));
+  for(let i=0;i<60&&!lines.slice(back).some(x=>/find shoot/.test(x));i++)await cycle(100);
+  assert.ok(lines.slice(back).some(x=>/find shoot/.test(x)),'then the check\'s photo');
+  h.close();
 });
 test('Rover by voice (muovi_rover): «done» only once the robot has stopped the wheels; refused without the rover or while lifted',async()=>{
   const r=pretendRover(),h=await launch({withVoice:true,verified:true,rover:r.I2C,saved:[['rover',true]]});await h.flush();
@@ -1691,9 +1937,9 @@ test('Rover by voice (muovi_rover): «done» only once the robot has stopped the
   const talk=async robot=>{const [touch]=robot.touchListeners,t0=robot.clock();touch({gesture:'press',intensity:3});robot.time(t0+600);robot.tick();robot.time(t0+1100);robot.tick();await robot.flush();touch({gesture:'release'});for(let t=0;t<1000;t+=100){robot.time(robot.clock()+100);robot.tick();await robot.flush();}};
   await talk(h);
   let answer;void Promise.resolve(h.voiceHooks.tool({tool:'rover',move:'turnLeft',ms:600})).then(value=>{answer=value;});await h.flush();
-  assert.equal(answer,undefined,'not before the wheels stop');assert.ok(r.writes.at(-1).slice(1).some(v=>v!==0),'turning');
+  assert.equal(answer,undefined,'not before the wheels stop');assert.ok(r.wheels.at(-1).slice(1).some(v=>v!==0),'turning');
   const fire=ms=>{const found=[...h.timeouts].find(([,t])=>t.ms===ms);assert.ok(found,`timer ${ms}`);h.timeouts.delete(found[0]);found[1].cb();};
-  fire(600);assert.deepEqual(r.writes.at(-1),[0,0,0,0,0]);fire(750);await h.flush();
+  fire(600);assert.deepEqual(r.wheels.at(-1),[0,0,0,0,0]);fire(750);await h.flush();
   assert.deepEqual(JSON.parse(JSON.stringify(answer)),{ok:true});
   assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'rover',move:'stop',ms:0}))),{ok:true});
   // The user's own words first (voice-wire.js roverCommand, 15 Nov 2026): the robot moves at once; the agent's
@@ -1704,10 +1950,10 @@ test('Rover by voice (muovi_rover): «done» only once the robot has stopped the
   assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'rover',move:'forward',ms:1000}))),{ok:true});assert.equal(r.writes.length,writes+1,'not twice');
   // The gripper (15 Nov 2026): one byte to servo 1, done at once; from the user's own words and from the agent's tool, not twice.
   h.time(h.clock()+20000);let grips=()=>r.writes.filter(w=>w[0]===0x10).map(w=>w[1]);
-  assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'rover',move:'gripClose',ms:0}))),{ok:true});assert.deepEqual(grips(),[10]);
-  h.time(h.clock()+20000);h.voiceHooks.rover({move:'gripOpen'});assert.deepEqual(grips(),[10,90]);
-  assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'rover',move:'gripOpen',ms:0}))),{ok:true});assert.deepEqual(grips(),[10,90],'already done from the words');
-  h.time(h.clock()+20000);assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'rover',move:'gripHalf',ms:0}))),{ok:true});assert.deepEqual(grips(),[10,90,50],'«chiudi poco»: half way');
+  assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'rover',move:'gripClose',ms:0}))),{ok:true});assert.deepEqual(grips(),[15,85]);
+  h.time(h.clock()+20000);h.voiceHooks.rover({move:'gripOpen'});assert.deepEqual(grips(),[15,85,15]);
+  assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'rover',move:'gripOpen',ms:0}))),{ok:true});assert.deepEqual(grips(),[15,85,15],'already done from the words');
+  h.time(h.clock()+20000);assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'rover',move:'gripHalf',ms:0}))),{ok:true});assert.deepEqual(grips(),[15,85,15,50],'«chiudi poco»: 50');
   h.close();
   // A spoken command the rover did not take: the agent's tool for it says so too, never «done» (code review, 15 Nov 2026).
   const broken=pretendRover(),b=await launch({withVoice:true,verified:true,rover:broken.I2C,saved:[['rover',true]]});await b.flush();await talk(b);
@@ -1722,21 +1968,27 @@ test('Rover, 5: lifted, a move going is stopped at once and new ones are refused
   const r=pretendRover(),imu=fakeImu(),h=await launch({verified:true,imu,rover:r.I2C,saved:[['rover',true]]});await h.flush();
   const cycle=async ms=>{for(let t=0;t<ms;t+=100){h.time(h.clock()+100);h.tick();await h.flush();}};
   await arm(h);await cycle(4000); // the sensor knows the robot standing first (as the other motion tests)
-  h.buttons.get('robottino:menu')();h.panels.at(-1).items.find(i=>i.label==='Prova rover').action();await h.flush();const moving=r.writes.length;
-  assert.ok(r.writes.at(-1).slice(1).some(v=>v!==0),'turning');
+  h.buttons.get('robottino:menu')();h.panels.at(-1).items.find(i=>i.label==='Prova rover').action();await h.flush();const moving=r.wheels.length;
+  assert.ok(r.wheels.at(-1).slice(1).some(v=>v!==0),'turning');
   imu.set({side:30});await cycle(1500);
-  assert.ok(r.writes.length>moving&&r.writes.slice(moving).some(w=>w.every(v=>v===0)),'stopped when lifted');
+  assert.ok(r.wheels.length>moving&&r.wheels.slice(moving).some(w=>w.every(v=>v===0)),'stopped when lifted');
   h.buttons.get('robottino:menu')();h.panels.at(-1).items.find(i=>i.label==='Prova rover').action();await h.flush();
-  assert.ok(r.writes.at(-1).every(v=>v===0),'no new move while lifted');
+  assert.ok(r.wheels.at(-1).every(v=>v===0),'no new move while lifted');
   h.close();
 });
 test('Rover from the iPhone (Live): only while it is connected; its STOP and its leaving stop the wheels',async()=>{
   const r=pretendRover(),h=await launch({withLive:true,verified:true,rover:r.I2C,saved:[['rover',true]]});await h.flush();
   assert.equal(h.liveHooks.rover('forward',500),false,'iPhone not connected');
   await arm(h);h.liveHooks.connected();await h.liveHooks.motion({yaw:0,pitch:0});h.time(h.clock()+1500);
-  assert.equal(h.liveHooks.rover('forward',500),true);assert.ok(r.writes.at(-1).slice(1).some(v=>v!==0));
-  h.liveHooks.stop(true);assert.deepEqual(r.writes.at(-1),[0,0,0,0,0],'STOP');
-  h.liveHooks.rover('turnRight',500);h.liveHooks.stop(false);assert.deepEqual(r.writes.at(-1),[0,0,0,0,0],'the iPhone left');
+  assert.equal(h.liveHooks.rover('forward',500),true);assert.ok(r.wheels.at(-1).slice(1).some(v=>v!==0));
+  h.liveHooks.stop(true);assert.deepEqual(r.wheels.at(-1),[0,0,0,0,0],'STOP');
+  // The joystick's speed (27 Nov 2026): as sent, within the rover's limit (rover-wire.js ROVER_LIMITS.maxSpeed 50).
+  assert.equal(h.liveHooks.rover('turnRight',500,20),true);assert.deepEqual(r.writes.at(-1).slice(1).map(v=>v>127?v-256:v).map(Math.abs),Array(4).fill(KICK.speed),'from still: the push first (27 Nov 2026)');
+  for(const [id,timer] of [...h.timeouts])if(timer.ms===KICK.ms){h.timeouts.delete(id);timer.cb();}
+  assert.deepEqual(r.writes.at(-1).slice(1).map(v=>v>127?v-256:v).map(Math.abs),[20,20,20,20],'then the speed asked');
+  assert.equal(h.liveHooks.rover('turnRight',500,100),true);assert.deepEqual(r.wheels.at(-1).slice(1).map(v=>v>127?v-256:v).map(Math.abs),[50,50,50,50],'never beyond 50');
+  h.liveHooks.stop(true);
+  h.liveHooks.rover('turnRight',500);h.liveHooks.stop(false);assert.deepEqual(r.wheels.at(-1),[0,0,0,0,0],'the iPhone left');
   h.close();
 });
 test('Rover: no button without I2C in the host',async()=>{
@@ -2104,6 +2356,17 @@ test('«guardalo e parla»: with a face in sight the microphones listen, a voice
   assert.equal(microphones()[1].closed,true);assert.equal(h.voiceStarts(),1,'the conversation started');
   h.close();
 });
+test('«guardalo e parla» without repeating (28 Nov 2026, voice-before.js): what the microphones heard goes to the conversation the voice opened',async()=>{
+  const {h,cycle,sound,microphones}=await sleepingRobot({saved:[['gazeCall',true]]});
+  Object.defineProperty(h.liveFake,'selfSeenMs',{get:()=>100,configurable:true});
+  await cycle(1000);const microphone=microphones().at(-1);assert.ok(microphone&&!microphone.closed,'a face: listening');
+  microphone.feed(Array(32000).fill(0)); // half a second of the two microphones
+  await sound(10,30,0,.3);await sound(6,500,.06);await cycle(1500);
+  assert.equal(h.voiceStarts(),1,'the conversation started');
+  const said=h.voiceFake.said;assert.ok(Array.isArray(said)&&said.length>=1,'what was heard goes with it');
+  assert.deepEqual([...said[0].subarray(0,4)],[0x52,0x42,0x48,0x31]);assert.equal(said.reduce((sum,piece)=>sum+piece.length-4,0),4000,'half a second at 8 kHz');
+  h.close();
+});
 test('«guardalo e parla» waits 2 s after a conversation before listening again (21 Nov 2026: the robot restarted as a conversation ended, a microphone opened while the conversation\'s was still closing)',async()=>{
   const {h,cycle,sound,microphones}=await sleepingRobot({saved:[['gazeCall',true]]});let seen=Infinity;
   Object.defineProperty(h.liveFake,'selfSeenMs',{get:()=>seen,configurable:true});
@@ -2192,6 +2455,8 @@ test('Force push with the rover follows the hand (23 Nov 2026: «se indietreggia
   // The hand goes away: forward once the head is back from the push and still, with a fresh reading (review «A»,
   // 23 Nov 2026: until then the rover waits, it does not let go).
   const before=moves().length;for(let i=0;i<40;i++)await step(300);  assert.ok(moves().slice(before).some(x=>x.includes('forward')),'the hand away: forward');
+  // As Looi (28 Nov 2026): after the «Aaah!», the Force's start and then its hum while it follows the hand.
+  const heard=h.touches.filter(x=>x.audio).map(x=>x.audio);assert.deepEqual(heard.slice(0,2),['spavento.bin','forza-accensione.bin'],heard.join(','));assert.ok(heard.slice(2).length>=1&&heard.slice(2).every(x=>x==='forza-ronzio.bin'),'then the hum: '+heard.join(','));
   for(let i=0;i<6;i++)await step(140); // the hand comes nearer
   assert.ok(moves().at(-1).includes('back'),'the hand nearer: back');
   assert.equal(h.liveHooks.handAt(.15),true);for(let i=0;i<4;i++)await step(200);
@@ -2340,9 +2605,9 @@ test('«Esplora» without the rover (23 Nov 2026: «muovo io il robot, inquadro 
   assert.equal(h.liveHooks.explore(true),true,'accepted: a conversation is opened for it');assert.equal(h.liveHooks.exploring(),true);
   await run(500);assert.equal(h.voiceStarts(),1);assert.deepEqual(told,[],'not before the conversation is ready');
   h.voiceHooks.listening();await run(300);
-  assert.deepEqual(told,[[true,true,true]],'started, still: '+lines.filter(x=>x.includes('explore')).join(' / '));assert.ok(lines.some(x=>x.includes('explore starts (iphone, still: carried by hand)')));
+  assert.deepEqual(told,[[true,true,true]],'started, still: '+lines.filter(x=>x.includes('explore')).join(' / '));assert.ok(lines.some(x=>x.includes('explore starts (iphone, still: carried by hand, il rover è spento)')));
   await run(40000);assert.ok(pictures>=3&&pictures<=5,'one picture every 10 s at most: '+pictures);
-  assert.ok(!lines.some(x=>/rover (move|forward|turn)/.test(x)),'no move');
+  assert.ok(!lines.some(x=>/rover (move|forward|turn)/.test(x)),'no move');assert.ok(h.balloons.includes('Esploro senza ruote: il rover è spento.'),'the screen says why');
   assert.equal(h.liveHooks.explore(false),true);assert.equal(h.liveHooks.exploring(),false);assert.deepEqual(told.at(-1).slice(0,2),[false,false],'ended, no sentence of its own');
   assert.equal(h.voiceFake.active,false,'manual exploration stop closes speech and drops queued replies');
   const before=pictures;await run(20000);assert.equal(pictures,before,'stopped');h.close();
@@ -2352,13 +2617,14 @@ test('rover exploration photographs at alternating heights only after the wheels
   const bus=pretendBus(),lines=[],h=await launch({withLive:true,withVoice:true,verified:true,rover:bus.I2C,saved:[['rover',true]],trace:x=>lines.push(x)});
   await h.flush();await arm(h);h.liveHooks.connected();
   h.voiceFake.explore=()=>true;h.voiceFake.picture=()=>true;h.voiceFake.look=()=>{};
-  const shots=[],due=new Map();let t=h.clock(),poseAt=-Infinity,writes=bus.rover.writes.length,forwards=0;
+  const shots=[],turns=[],due=new Map();let t=h.clock(),poseAt=-Infinity,writes=bus.rover.writes.length,forwards=0;
   const setPose=h.robot.motion.setPose;
   h.robot.motion.setPose=(...args)=>{poseAt=t;return setPose(...args);};
   h.live.snapshot=async()=>{
     const last=h.poses.at(-1),p=last?.rotation.p??0;
     assert.ok(t-poseAt>=300,'head settled before photograph');
     shots.push(Math.round(p*180/Math.PI));
+    turns.push(Math.round((last?.rotation.y??0)*180/Math.PI));
     assert.deepEqual(bus.rover.writes.at(-1),[0,0,0,0,0],'wheels stopped before photograph');
     return true;
   };
@@ -2374,12 +2640,14 @@ test('rover exploration photographs at alternating heights only after the wheels
       if(write.length===5&&write[0]===0&&write.slice(1).every(v=>v>0&&v<128)){
         forwards++;
         assert.ok(Math.abs(h.poses.at(-1)?.rotation.p??0)<=5*Math.PI/180,'every forward segment has the head level');
+        assert.ok(Math.abs(h.poses.at(-1)?.rotation.y??0)<=5*Math.PI/180,'and straight (the distance sensor is on the head)');
         assert.ok(t-poseAt>=300,'head settled before every forward segment');
       }
     }
     writes=bus.rover.writes.length;
   }
   assert.deepEqual(shots,[0,-25,-50,-25,0],lines.filter(x=>/explore|error|Errore/.test(x)).join(' / '));
+  assert.deepEqual(turns,[0,35,-35,0,35],'and to the sides (owner, 29 Nov 2026: «deve anche girare la testa»)');
   assert.ok(forwards>=4,'forward travel resumes between scans');
   h.liveHooks.explore(false);h.close();
 });
@@ -2462,4 +2730,146 @@ test('review of the rover (23 Nov 2026): after a failed write the rover is looke
   bus.rover.fail=false;await cycle(6000);
   assert.ok(h.balloons.some(b=>b.includes('di nuovo collegato')),'back: '+h.balloons.slice(-3).join(' / '));
   assert.equal(h.liveHooks.rover('back',500),true,'usable again without a restart');h.close();
+});
+test('a rover that stops answering in the middle of a move (29 Nov 2026, 21:08: «non trova il bicchiere», no picture taken): the camera goes by the gyroscope, never waits for ever for wheels that are still',async()=>{
+  const bus=pretendBus(),imu=fakeImu(),h=await launch({withLive:true,verified:true,imu,rover:bus.I2C,saved:[['rover',true]]});
+  await h.flush();await arm(h);h.liveHooks.connected();
+  const G=9.80665,up=7*Math.PI/180;let rate=0,jitter=0;
+  const cycle=async ms=>{for(let i=0;i<ms;i+=100){h.time(h.clock()+100);jitter=(jitter+1)%7;imu.reading={accelerometer:{x:0,y:G*Math.cos(up),z:G*Math.sin(up)},gyroscope:{x:.01*jitter,y:rate*Math.cos(up),z:rate*Math.sin(up)}};h.tick();await h.flush();}};
+  await h.liveHooks.motion({yaw:0,pitch:0});await cycle(2000);assert.equal(h.liveHooks.headSettled(),true,'still');
+  assert.equal(h.liveHooks.rover('turnLeft',1000),true);await cycle(200);assert.equal(h.liveHooks.headSettled(),false,'the wheels turn');
+  bus.rover.fail=true;rate=60;h.liveHooks.rover('stop',0);await cycle(1500);assert.equal(h.liveHooks.headSettled(),false,'the rover does not answer (its stop failed and is owed), the body still turns');
+  rate=0;await cycle(1000);assert.equal(h.liveHooks.headSettled(),true,'the body still on the gyroscope: the picture can be taken');
+  h.close();
+});
+test('Rover switched on after the robot (26 Nov 2026): with «Rover: sì» saved it is looked for every 5 s, quietly, and found by itself',async()=>{
+  const bus=pretendBus(),lines=[],h=await launch({withLive:true,verified:true,rover:bus.I2C,saved:[['rover',true]],trace:x=>lines.push(x)});
+  bus.rover.fail=true; // switched off: the stop written on opening finds nobody
+  await h.flush();
+  const cycle=async ms=>{for(let i=0;i<ms;i+=100){h.time(h.clock()+100);h.tick();await h.flush();}};
+  // (The rover was opened at the start, before `fail`: closed again by the menu, then looked for while off.)
+  h.buttons.get('robottino:menu')();h.panels.at(-1).items.find(i=>i.label==='Rover: sì').action();await h.flush();
+  h.buttons.get('robottino:menu')();h.panels.at(-1).items.find(i=>i.label==='Rover: no').action();await h.flush();
+  assert.ok(h.balloons.some(b=>/lo cerco ogni 5 secondi/.test(b)),h.balloons.slice(-2).join(' / '));
+  const said=h.balloons.length;await cycle(12000);
+  assert.equal(h.balloons.length,said,'looked for quietly: nothing said while it does not answer');
+  bus.rover.fail=false;await cycle(6000);
+  assert.ok(h.balloons.some(b=>/Rover: trovato, con il sensore di ostacoli/.test(b)),h.balloons.slice(-2).join(' / '));
+  h.buttons.get('robottino:menu')();assert.ok(h.panels.at(-1).items.some(i=>i.label==='Rover: sì'));
+  assert.ok(h.panels.at(-1).items.some(i=>i.label==='Prova rover'));h.close();
+});
+test('«Esplora» with the rover and the distance sensor lost a moment earlier (owner, 27 Nov 2026: «mi dice mi porti tu in giro, ma deve usare il rover»): the sensor is looked for again at once and the round uses the wheels; carried by hand, the screen says why',async()=>{
+  const bus=pretendBus(),lines=[],h=await launch({withLive:true,withVoice:true,verified:true,rover:bus.I2C,saved:[['rover',true]],trace:x=>lines.push(x)});
+  await h.flush();await arm(h);h.liveHooks.connected();
+  const told=[];h.voiceFake.explore=(on,say,still)=>{told.push([on,say,still]);return true;};h.voiceFake.picture=()=>true;h.voiceFake.look=()=>{};
+  let t=h.clock();const run=async ms=>{for(const end=t+ms;t<end;){t+=100;h.time(t);h.tick();await h.flush();}};
+  bus.breakTof(true);await run(600);
+  assert.ok(lines.some(x=>x.includes('distance sensor lost')),'lost: '+lines.filter(x=>x.includes('tof')||x.includes('distance')).join(' / '));
+  bus.breakTof(false);bus.range(1200);
+  assert.equal(h.liveHooks.explore(true),true);h.voiceHooks.listening();await run(300);
+  assert.deepEqual(told[0],[true,true,false],'with the wheels: '+lines.filter(x=>x.includes('explore')).join(' / '));
+  assert.ok(!h.balloons.some(x=>x.startsWith('Esploro senza ruote')));
+  assert.equal(h.liveHooks.explore(false),true);await run(1500);
+  bus.breakTof(true);await run(6000);told.length=0;
+  assert.equal(h.liveHooks.explore(true),true);await run(500);h.voiceHooks.listening();await run(300);
+  assert.deepEqual(told[0],[true,true,false],'still broken: the wheels, turning on the spot');
+  assert.ok(h.balloons.includes('Esploro girando sul posto: il sensore di distanza non risponde.'),h.balloons.slice(-3).join(' / '));
+  const from=lines.length;await run(20000);
+  const moves=lines.slice(from).filter(x=>/\[robottino\] rover \w+ \d+ ms/.test(x));
+  assert.ok(moves.some(x=>/rover turn(Left|Right) /.test(x)),'it turns: '+moves.join(' / '));
+  assert.ok(!moves.some(x=>/rover (forward|back) /.test(x)),'never forward or back: '+moves.join(' / '));
+});
+test('imitation: you yawn, it yawns (owner, 27 Nov 2026: «quando sbadiglio deve sbadigliare anche lui», as Looi): the yawn\'s recording with its mouth, and the imitation does not draw over it',async()=>{
+  const lines=[],h=await launch({withLive:true,verified:true,trace:x=>lines.push(x)});await arm(h);h.liveHooks.connected();
+  const sounds=()=>h.touches.filter(item=>item.audio).map(item=>item.audio);
+  let t=h.clock();const face=async mouth=>{t+=200;h.time(t);h.tick();await h.flush();return h.liveHooks.mirrorFace({leftEye:1,rightEye:1,mouth,yaw:0,pitch:0,followHead:false});};
+  for(let i=0;i<6;i++)assert.equal(await face(.05),false,'a quiet face: drawn by the imitation');
+  for(let i=0;i<3;i++)assert.equal(await face(.8),false,'wide open, not yet held');
+  let answered=false;for(let i=0;i<4&&!answered;i++)answered=await face(.8);
+  assert.equal(answered,true,'held: a yawn');assert.deepEqual(sounds(),['sbadiglio.bin']);assert.ok(lines.some(x=>x.includes('mirror yawn answered')));
+  assert.equal(await face(.05),true,'while it yawns the imitation waits');
+  for(let i=0;i<40;i++)await face(.8);assert.deepEqual(sounds(),['sbadiglio.bin'],'one yawn, not one per sample');
+});
+test('imitation (owner, 29 Nov 2026: «Quando sbadiglio però non fa il suono»): the iPhone\'s «yawn» is answered at once with the yawn, one at a time, never in a conversation; each expression on the log',async()=>{
+  const lines=[],h=await launch({withLive:true,withVoice:true,verified:true,trace:x=>lines.push(x)});await arm(h);h.liveHooks.connected();
+  const sounds=()=>h.touches.filter(item=>item.audio).map(item=>item.audio);
+  let t=h.clock();const face=async(expression,step=700)=>{t+=step;h.time(t);h.tick();await h.flush();return h.liveHooks.mirrorFace({leftEye:1,rightEye:1,mouth:.8,yaw:0,pitch:0,followHead:false,expression});};
+  for(let i=0;i<3;i++)assert.equal(await face('neutral'),false);
+  assert.equal(await face('yawn'),true,'the first «yawn» (samples 0.7 s apart): the robot yawns');assert.deepEqual(sounds(),['sbadiglio.bin']);
+  assert.ok(lines.some(x=>x.includes('mirror yawn\n')||x.includes('mirror yawn ')),lines.filter(x=>/mirror/.test(x)).join(''));
+  assert.ok(lines.some(x=>x.includes('mirror neutral')),'the expressions on the log');
+  for(let i=0;i<5;i++)await face('yawn');await face('neutral');await face('yawn');assert.deepEqual(sounds(),['sbadiglio.bin'],'one yawn, not again within 10 s');
+  // In a conversation: no sound (the speaker is the call's).
+  {const [touch]=h.touchListeners,t0=h.clock();touch({gesture:'press',intensity:3});h.time(t0+600);h.tick();h.time(t0+1100);h.tick();await h.flush();touch({gesture:'release'});t=h.clock();}
+  h.voiceFake.active=true;await face('neutral',11000);await face('yawn');assert.deepEqual(sounds(),['sbadiglio.bin'],'in a conversation: no yawn');
+  assert.ok(lines.some(x=>x.includes('(conversation: no sound)')));
+  h.close();
+});
+test('imitation as Looi (28 Nov 2026): a laugh seen by the iPhone is answered with the laugh, again while it lasts; a laugh held wide open is no yawn',async()=>{
+  const lines=[],h=await launch({withLive:true,verified:true,trace:x=>lines.push(x)});await arm(h);h.liveHooks.connected();
+  const sounds=()=>h.touches.filter(item=>item.audio).map(item=>item.audio);
+  let t=h.clock();const face=async(mouth,expression)=>{t+=200;h.time(t);h.tick();await h.flush();return h.liveHooks.mirrorFace({leftEye:1,rightEye:1,mouth,yaw:0,pitch:0,followHead:false,expression});};
+  let finish;h.robot.audio.playAudio=buffer=>{h.touches.push({audio:buffer.name});return new Promise(done=>{finish=done;});};
+  for(let i=0;i<6;i++)assert.equal(await face(.05,'neutral'),false,'calm: drawn by the imitation');
+  assert.equal(await face(.8,'laugh'),true,'a laugh: the robot laughs, the imitation does not draw over it');
+  await h.flush();assert.deepEqual(sounds(),['sami-risata.bin']);assert.ok(lines.some(x=>x.includes('mirror laugh')));
+  assert.deepEqual(h.faceCalls.filter(([name])=>name==='emotion').at(-1),['emotion',3],'with the happy face');
+  for(let i=0;i<10;i++)assert.equal(await face(.8,'laugh'),true,'while it laughs the imitation waits');
+  assert.deepEqual(sounds(),['sami-risata.bin'],'one laugh while it plays');
+  finish(true);await h.flush();
+  assert.equal(await face(.8,'laugh'),true);await h.flush();assert.deepEqual(sounds(),['sami-risata.bin','sami-risata.bin'],'again while the owner laughs');
+  finish(true);await h.flush();
+  for(let i=0;i<10;i++)assert.equal(await face(.8,'neutral'),false,'wide open but not a yawn for the iPhone: drawn');
+  assert.ok(!sounds().includes('sbadiglio.bin'),'a mouth wide open that the iPhone did not see as a yawn makes no yawn');
+});
+test('exploring: a rover that misses one write is waited for, not the end of the round (29 Nov 2026, 10:18:54: back 5 s later, the round had ended)',async()=>{
+  const bus=pretendBus(),lines=[],h=await launch({withLive:true,withVoice:true,verified:true,rover:bus.I2C,saved:[['rover',true]],trace:x=>lines.push(x)});
+  await h.flush();await arm(h);h.liveHooks.connected();
+  h.voiceFake.explore=()=>true;h.voiceFake.picture=()=>true;h.voiceFake.look=()=>{};
+  let t=h.clock();const due=new Map();h.live.snapshot=async()=>true;
+  const run=async ms=>{for(const end=t+ms;t<end;){t+=100;bus.range(1200);h.time(t);for(const [id,timer] of [...h.timeouts]){if(!due.has(id))due.set(id,t+timer.ms);if(t>=due.get(id)){h.timeouts.delete(id);due.delete(id);timer.cb();}}h.tick();await h.flush();}};
+  assert.equal(h.liveHooks.explore(true),true);h.voiceHooks.listening();
+  for(let i=0;i<300&&!lines.some(x=>/rover forward/.test(x));i++)await run(100);
+  assert.ok(lines.some(x=>/rover forward/.test(x)),'on its way');
+  bus.rover.fail=true;for(let i=0;i<50&&!lines.some(x=>/write failed/.test(x));i++)await run(100);
+  assert.ok(lines.some(x=>/write failed/.test(x)),'a write failed');
+  bus.rover.fail=false;const from=lines.length;await run(8000);
+  assert.ok(!lines.some(x=>/explore ends/.test(x)),lines.filter(x=>/explore ends/.test(x)).join(''));
+  assert.ok(lines.slice(from).some(x=>/explore: rover back after/.test(x)),'it went on');
+  assert.ok(lines.slice(from).some(x=>/rover (forward|turnLeft|turnRight)/.test(x)),'and the wheels too');
+  // Gone for good: the round ends as before, after EXPLORE_ROVER_WAIT_MS.
+  bus.rover.fail=true;for(let i=0;i<300&&!lines.some(x=>/explore ends/.test(x));i++)await run(100);
+  assert.ok(lines.some(x=>/explore ends: no rover/.test(x)),lines.slice(-5).join(''));
+  h.close();
+});
+test('exploring (owner, 29 Nov 2026): the head stays where it looked until the description is said; forward at EXPLORE_FORWARD_SPEED, turns as before; «ferma» stops it all',async()=>{
+  const bus=pretendBus(),lines=[],h=await launch({withLive:true,withVoice:true,verified:true,rover:bus.I2C,saved:[['rover',true]],trace:x=>lines.push(x)});
+  await h.flush();await arm(h);h.liveHooks.connected();
+  h.voiceFake.explore=()=>true;h.voiceFake.picture=()=>true;h.voiceFake.look=()=>{};
+  let t=h.clock(),shots=0;const due=new Map();
+  h.live.snapshot=async()=>{shots++;return true;};
+  const run=async ms=>{for(const end=t+ms;t<end;){t+=100;bus.range(1200);h.time(t);for(const [id,timer] of [...h.timeouts]){if(!due.has(id))due.set(id,t+timer.ms);if(t>=due.get(id)){h.timeouts.delete(id);due.delete(id);timer.cb();}}h.tick();await h.flush();}};
+  assert.equal(h.liveHooks.explore(true),true);
+  assert.equal(h.voiceHooks.exploreWanted(),true,'the call opened for exploring: the service leaves the weather out');
+  h.voiceHooks.listening();
+  for(let i=0;i<1000&&shots<2;i++)await run(100);
+  assert.equal(shots,2,'the second look: the head 25° up');assert.equal(h.voiceHooks.exploreWanted(),false);
+  // The agent's own rover move while exploring: the wheels are the walk's (was refused as head_not_level, and the
+  // agent said the exploring had stopped). Stop and the gripper still go.
+  assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'rover',move:'forward',ms:1000}))),{ok:false,code:'exploring'});
+  assert.deepEqual(JSON.parse(JSON.stringify(await h.voiceHooks.tool({tool:'rover',move:'turnLeft',ms:600}))),{ok:false,code:'exploring'});
+  assert.notEqual((await h.voiceHooks.tool({tool:'rover',move:'gripOpen'})).code,'exploring');
+  const up=h.poses.at(-1).rotation.p,poses=h.poses.length,writes=bus.rover.writes.length;
+  // The service: a description is coming (7 s later), then Robottino says it for 4 s.
+  await run(7000);h.voiceHooks.explored(true);await run(2000);h.voiceFake.speaking=true;await run(4000);
+  assert.equal(h.poses.length,poses,'no move of the head while waiting and saying it');assert.ok(up<-.3,'it was looking up');
+  assert.ok(bus.rover.writes.slice(writes).every(w=>w.slice(1).every(v=>v===0)),'nor of the wheels');
+  h.voiceFake.speaking=false;await run(3000);
+  assert.ok(h.poses.length>poses,'said: on again, the head back level for the sensor');
+  const forward=bus.rover.writes.filter(w=>w.length===5&&w[0]===0&&w.slice(1).every(v=>v>0&&v<128));
+  assert.ok(forward.some(w=>w.slice(1).every(v=>v===30)),'forward at 30 (was 25)');
+  // «Ferma»: the wheels stop and the exploring ends.
+  h.voiceHooks.call('stop');await run(200);
+  assert.ok(lines.some(x=>x.includes('explore ends: voice')));assert.deepEqual(bus.rover.writes.at(-1),[0,0,0,0,0]);
+  h.close();
 });

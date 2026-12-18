@@ -131,3 +131,19 @@ const ALAW=Int16Array.from({length:256},(_,i)=>{
   return a&0x80?t:-t;
 });
 export function alawToPcm16(alaw:Uint8Array):Uint8Array{const out=new Int16Array(alaw.length);for(let i=0;i<alaw.length;i++)out[i]=ALAW[alaw[i]];return new Uint8Array(out.buffer);}
+// «Esplora» said once, without repeating it (28 Nov 2026; firmware/stackchan-mod/voice-before.js): what the robot heard
+// just before a voice opened the conversation comes first, in pieces that begin with «RBH1», at 8 kHz in A-law.
+export const HEARD_MAGIC=[0x52,0x42,0x48,0x31];
+export const HEARD_LIMITS={rate:8000,bytes:16000};
+export const isHeardPiece=(bytes:Uint8Array)=>bytes.length>HEARD_MAGIC.length&&HEARD_MAGIC.every((value,i)=>bytes[i]===value);
+// Its samples brought to the conversation's rate (a whole multiple of 8 kHz), each new one halfway along a straight line.
+export function heardToPcm16(piece:Uint8Array,rate:number):Uint8Array{return alaw8ToPcm16(piece.subarray(HEARD_MAGIC.length),rate);}
+// The robot's live microphone at 8 kHz A-law (&mic=alaw8, 29 Nov 2026: half the bytes, so that a robot busy moving
+// its head and the rover no longer drops a third of the words), brought to the conversation's rate the same way.
+export function alaw8ToPcm16(alaw:Uint8Array,rate:number):Uint8Array{
+  const pcm=new Int16Array(alawToPcm16(alaw).buffer),factor=Math.max(1,Math.round(rate/HEARD_LIMITS.rate));
+  if(factor===1)return new Uint8Array(pcm.buffer);
+  const out=new Int16Array(pcm.length*factor);
+  for(let i=0;i<pcm.length;i++){const a=pcm[i],b=i+1<pcm.length?pcm[i+1]:a;for(let k=0;k<factor;k++)out[i*factor+k]=Math.round(a+(b-a)*k/factor);}
+  return new Uint8Array(out.buffer);
+}

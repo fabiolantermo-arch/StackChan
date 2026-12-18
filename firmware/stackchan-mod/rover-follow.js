@@ -87,19 +87,59 @@
 //     of before, which need no moving picture; and when searchSmoothFails searches in a row ended that way, the slow
 //     turn is not tried again until the robot restarts (`searchSmooth` false switches it off altogether).
 // Signs as rover-body.js: the head's yaw is positive toward the robot's left, a rover turn z positive toward its right.
-export const FOLLOW={keepMm:600,bandMm:150,stopMm:250,turnYaw:20*Math.PI/180,straightYaw:12*Math.PI/180,speed:30,
+export const FOLLOW={keepMm:700,bandMm:100, // 70 cm, 60–80 (owner, 28 Nov 2026: «mantenermi alla stessa distanza di 70 cm»: nearer if I go away, back if I come close; 600 until then, 800 for an hour). bandMm 150 until 27 Nov 2026 («usa sensore per mantenere una distanza fissa quando mi vede»)
+  stopMm:250,turnYaw:20*Math.PI/180,straightYaw:18*Math.PI/180,turnEarly:false, // straightYaw 12° until 28 Nov 2026: on the log nearly every turn of the body lost the face, so the body turns only when the head is well to a side
+  // // turnEarly: tried on 27 Nov 2026 («il rover arriva in ritardo»): head and body turned together and went past the face («si gira sempre troppo»); off
+  speed:30,
   backMs:300,restMs:250,freshMs:300,lostMs:800,yawToTurn:-1,
   // Driving forward: fastSpeed is rover-wire.js ROVER_LIMITS.maxSpeed, driveMaxMs its moveMs.
   fastSpeed:50,fastMm:300,driveMs:600,renewMs:200,driveMaxMs:3000,arriveMm:75,steer:12,steerYaw:4*Math.PI/180,
   farMm:2000,farFromMm:1500,farDwellMs:1500,fineYaw:6*Math.PI/180,
   // Turning: nudgeMs the shortest turn, turnMs the longest; turnRate in radians a second at 100 % (a guess).
-  nudgeMs:150,turnMs:600,turnRate:150*Math.PI/180,turnShare:.8,turnMaxYaw:25*Math.PI/180,
+  // Turning slower (owner, 27 Nov 2026: «gira troppo velocemente»; were speed 30 and fastSpeed 50): 25 is the least that
+  // starts the rover with the robot on it.
+  // The head turning against the body (mod.js K.COUNTER_TURN, owner 27–28 Nov 2026): the gyroscope is in the head, so
+  // it reads the head's turn in the room, the body's turn less the head's own. The head is sent at once by the whole
+  // plan and goes about counterHeadRate (radians a second, mod.js ARRIVE_SPEED) after counterDelayMs; once there, the
+  // body has turned what the gyroscope read plus the plan. The turn ends when that reaches the plan, at most
+  // counterLimit times the reckoned time; one plan never wider than counterMaxYaw.
+  // counterSignRate: while the head is still turning against the body, a reading faster than this toward the body's
+  // way cannot be the body (about 146°/s at 25 %, measured 27 Nov 2026): it is the head's own turn, so the sign is the
+  // other way (third review, 28 Nov 2026: with the sign wrong the turn stopped at once, the head's turn read as the
+  // body's, and the check after the head's arrival never came).
+  counterHeadRate:3,counterDelayMs:60,counterLimit:2.5,counterMaxYaw:45*Math.PI/180,counterSignRate:230*Math.PI/180,
+  // counterShare: how much of the head's yaw the body takes in a turn with the head against it, the head turning back
+  // by as much (owner on the robot, 29 Nov 2026: «Compensa ancora un po' di più il movimento della testa con quello del
+  // rover»: was turnShare, 0.7; the head was left at 30 % of the angle).
+  counterShare:.85,
+  handSpeed:.35,handHoldMs:2000,
+  // The distance sensor in the turns (owner, 28 Nov 2026: «risolvi problema inseguimento, usa sensore tof», the rover
+  // «gira male»). The sensor is on the head and sees a cone of about 25°: too wide to say how far to turn, but it says
+  // whether someone is where the head looks. A body turn starts only with someone measured there (personMinMm…farMm),
+  // or a person known to be far, or after turnClearMs with the face in sight all along (a face beyond the sensor's 2 m):
+  // on the log of that morning two turns of nine began with «nothing in range» where the head looked, and the face was
+  // lost after both. (Stopping a turn when the sensor loses the person was thought of and left out: with a cone that
+  // wide it would act only after the body had gone far past, which these short turns hardly do.)
+  // On the robot (29 Nov 2026, owner: «Si gira la testa e mi perde e il rover resta fermo»): the sensor measured the
+  // owner at 40–80 cm but lost one reading in two, and every loss began the 2 s wait again: 24 turns held, 6 made. A
+  // person measured in the last personKeepMs counts, and with nobody measured the wait is turnClearMs (was 2000).
+  personMinMm:100,turnClearMs:700,personKeepMs:1500,
+  turnSpeed:25,turnFastSpeed:25, // turnFastSpeed 30 until 28 Nov 2026 («si gira ancora troppo scattoso»: once going, 150°/s at 30)
+  // turnRate: 220°/s at 100 % from the rover's own gyroscope readings (27 Nov 2026: 16–35° in 0.33–0.63 s at 25–30 %,
+  // 41–101°/s, plus the first tenth of a second no reading sees); 150 was a guess and the turns by the clock went twice
+  // too far («gira troppo»).
+  // 27 Nov 2026, later: with the head turning against the body the turns still went past the face («si gira dalla parte
+  // opposta»): the body goes on a little after the stop, and the faster readings (100°/s at 30 %) were the truer ones.
+  // So 300°/s (was 220) and 70 % of the angle (was 80 %).
+  nudgeMs:150,turnMs:600,turnRate:300*Math.PI/180,turnShare:.7,turnMaxYaw:25*Math.PI/180,
   // Turning without stops: one stretch, how old a gyroscope reading may be, when and how little of the reckoned rate
   // says «not turning», the fastest turn believed (radians a second), how long before the wanted angle the stop is
   // sent (the reading is up to a tenth of a second old and the wheels take a moment), the widest turn in one move.
-  spinStretchMs:400,spinFreshMs:250,spinTrustMs:350,spinTrust:.15,spinMax:400*Math.PI/180,spinLeadMs:80,turnAllYaw:80*Math.PI/180,turnLongMs:1200,
-  searchSmooth:true,searchSmoothSpeed:30,searchSmoothRate:45*Math.PI/180,searchSmoothLeast:15,searchSmoothTurn:400*Math.PI/180,searchSmoothMs:15000,searchSmoothFails:2,
-  searchAfterMs:3000,searchSpeed:50,searchMs:500,searchRestMs:450,searchQuickSteps:12,searchSlowRestMs:1100,sideYaw:8*Math.PI/180};
+  spinStretchMs:400,spinFreshMs:250,spinTrustMs:350,spinTrust:.15,spinMax:400*Math.PI/180,spinLeadMs:80,turnAllYaw:80*Math.PI/180,turnLongMs:2000, // turnLongMs was 1200 at 50 %: the same widest turn at 30 %
+  
+  searchSmooth:true,searchSmoothSpeed:25,searchSmoothRate:45*Math.PI/180,searchSmoothLeast:15,searchSmoothTurn:400*Math.PI/180,searchSmoothMs:15000,searchSmoothFails:2,
+  // The body searches only after the head (owner, 27 Nov 2026: «prima cerca con la testa», then slower; were 3000, 30 and 50).
+  searchAfterMs:10000,searchSpeed:35,searchMs:500,searchRestMs:450,searchQuickSteps:12,searchSlowRestMs:1100,sideYaw:8*Math.PI/180};
 
 // Something in front (owner, 15 Nov 2026: «possiamo fare sensore ostacoli»): the same VL53L0X, on the head, which
 // looks where the head looks. True for a fresh reading nearer than stopMm, also one under the sensor's own 30 mm (a thing
@@ -113,6 +153,10 @@ export const obstacleAhead=(distance,now,limits=FOLLOW)=>{
 
 export class RoverFollow{
   #l;#nextAt=0;#movedUntil=-Infinity;#side=1;#blindSince;#urgent=false;#steps=0;#searchFrom;#drive;#farKnown=false;#clearSince;#turn;#sweep;#sweepFails=0;
+  // +1: a positive reading about the vertical (mod.js roverGyro) is a turn to the robot's left, seen from above
+  // anticlockwise (right-handed axes, the accelerometer reading up). Turned over if the readings say otherwise.
+  #gyroSign=1;
+  #heldSince;#note;#personAt=-Infinity; // since when a turn waits for the sensor to find someone; a line for the log, taken once; when someone was last measured
   constructor(limits=FOLLOW){this.#l={...FOLLOW,...limits};}
   // A voice from that side (1 the robot's left, −1 its right): the search goes that way, and starts at once.
   toward(side){const s=Math.sign(Number(side)||0);if(s)this.#side=s;this.#urgent=true;}
@@ -132,6 +176,21 @@ export class RoverFollow{
   // the other way), `turned`, `ms`, `measured`: how far, in how long, and whether by the gyroscope.
   // The wheels were moved by someone else (voice, iPhone): a drive that was going is no longer this one's to renew.
   release(){this.#drive=undefined;this.#turn=undefined;this.#sweep=undefined;}
+  // A turn toward the face going: its way (+1 the robot's left) and how far the body has turned so far (radians), so
+  // that the head can turn the other way meanwhile (mod.js, owner 27 Nov 2026). undefined when no such turn goes.
+  get turning(){const t=this.#turn;return t?{way:t.way,angle:Math.min(t.size,t.angle||0),plan:t.counter?t.plan:t.early?t.reckon:t.want}:undefined;}
+  // The head has been sent against the body for the turn going (mod.js): its own turn is counted from now.
+  countered(now){if(this.#turn?.counter)this.#turn.headFrom=now;} // plan: how far it is meant to go
+  // What happened worth a line on the log (mod.js), once: a turn held for the sensor.
+  takeNote(){const note=this.#note;this.#note=undefined;return note;}
+  // Someone where the head looks, by its distance sensor (fresh, valid, a person's distance), or a person known to be
+  // far: a body turn may start. Otherwise it waits, at most turnClearMs of the face in sight.
+  #someone(now){
+    const l=this.#l;
+    if(now-this.#personAt<=l.personKeepMs||this.#farKnown){this.#heldSince=undefined;return true;}
+    if(this.#heldSince===undefined){this.#heldSince=now;this.#note='turn held: nobody where the head looks, by the distance sensor';}
+    return now-this.#heldSince>=l.turnClearMs;
+  }
   // The slow turn of the search is given up for this run (it found nobody searchSmoothFails times; the steps did).
   get smooth(){return this.#l.searchSmooth&&this.#sweepFails<this.#l.searchSmoothFails;}
   // How far the body has turned in a turn going (t: {from,at,angle,speed,gyro,dead}), by the gyroscope when it can be
@@ -139,12 +198,30 @@ export class RoverFollow{
   #turned(now,t,spin){
     const l=this.#l,reckoned=l.turnRate*t.speed/100,dt=Math.max(0,now-t.at)/1000,spent=now-t.from;t.at=now;t.dt=dt;
     const age=now-(spin?.at??NaN),read=age>=0&&age<=l.spinFreshMs&&Number.isFinite(spin.rate)&&spin.rate>=0&&spin.rate<=l.spinMax;
-    if(read){t.gyro??=0;t.last=spin.rate;}
+    // A turn begun with the head still moving (turnEarly): its start was not read, so it is reckoned by the clock all
+    // through (at most turnMaxYaw); what is left is turned, measured, once the head has arrived.
+    if(read&&!t.early){t.gyro??=0;t.last=spin.rate;}
     if(t.gyro===undefined||t.dead){t.angle=reckoned*spent/1000;t.rate=reckoned;return false;}
     t.rate=read?spin.rate:t.last;t.gyro+=t.rate*dt;
     // Wheels told to turn and a gyroscope that says nothing turns: not believed (and the turn then ends by the clock).
     if(spent>=l.spinTrustMs&&t.gyro<l.spinTrust*reckoned*spent/1000){t.dead=true;t.angle=reckoned*spent/1000;t.rate=reckoned;return false;}
     t.angle=t.gyro;return true;
+  }
+  // How far the body has turned in a turn with the head turning against it (t.counter): the head's turn in the room
+  // (the gyroscope, signed, + toward the body's way) plus how far the head has turned against the body. false: no
+  // reading yet, by the clock.
+  #counterTurned(now,t,gyro,neck){
+    const l=this.#l,reckoned=l.turnRate*t.speed/100,dt=Math.max(0,now-t.at)/1000,spent=now-t.from;t.at=now;t.dt=dt;t.rate=reckoned;
+    const age=now-(gyro?.at??NaN),read=age>=0&&age<=l.spinFreshMs&&Number.isFinite(gyro.rate)&&Math.abs(gyro.rate)<=l.spinMax;
+    if(read){if(!t.seen){t.seen=true;t.W=0;}t.last=gyro.rate;}
+    if(!t.seen){t.angle=reckoned*spent/1000;return false;}
+    const head=t.headFrom===undefined?0:Number.isFinite(neck)?Math.max(0,Math.min(t.plan,neck)):Math.min(t.plan,l.counterHeadRate*Math.max(0,now-t.headFrom-l.counterDelayMs)/1000);
+    if(read&&!t.flipped&&t.headFrom!==undefined&&head<t.plan&&this.#gyroSign*t.way*gyro.rate>l.counterSignRate){this.#gyroSign=-this.#gyroSign;t.W=-t.W;t.flipped=true;}
+    t.W+=this.#gyroSign*t.way*t.last*dt;
+    t.angle=t.W+head;
+    // The head arrived and the body reads as turning backward: the sign is the other way on this robot.
+    if(!t.flipped&&head>=t.plan&&spent>=300&&t.angle<-5*Math.PI/180){this.#gyroSign=-this.#gyroSign;t.W=-t.W;t.flipped=true;t.angle=t.W+head;}
+    return true;
   }
   #forward(now,ms,mm,yaw,more){
     const l=this.#l,size=Math.abs(yaw),bend=size>l.steerYaw?Math.round(l.steer*Math.min(1,size/l.turnYaw)):0;
@@ -153,8 +230,9 @@ export class RoverFollow{
     if(more)step.more=true;
     return step;
   }
-  tick(now,{ready=false,moving=false,unsafe=false,allowed=false,seenMs=Infinity,yaw=0,distance,search=false,gone=0,still=true,spin}={}){
+  tick(now,{ready=false,moving=false,unsafe=false,allowed=false,seenMs=Infinity,yaw=0,distance,search=false,gone=0,still=true,spin,gyro,counter=false,neck}={}){ // neck: how far the head has turned against the body (mod.js), when known // counter: the head turns against the body (mod.js): turns toward the face by the clock
     const l=this.#l,seen=seenMs<l.lostMs;
+    this.#watchHand(now,distance);
     if(seen){this.#blindSince=undefined;this.#urgent=false;this.#steps=0;const way=Math.sign(Number(gone)||0);if(way)this.#side=way;else if(Math.abs(yaw)>=l.sideYaw)this.#side=Math.sign(yaw);}
     else if(!search||!allowed||!ready){this.#blindSince=undefined;this.#steps=0;}
     else this.#blindSince??=now;
@@ -168,7 +246,27 @@ export class RoverFollow{
     if(!moving){this.#searchFrom=undefined;this.#drive=undefined;this.#turn=undefined;this.#sweep=undefined;}
     if(moving&&this.#turn){
       // Turning toward the face, in one move: on until the body has turned what was wanted, then the head back by as much.
-      const t=this.#turn,measured=this.#turned(now,t,spin),want=measured?t.want:t.reckon,spent=now-t.from;
+      const t=this.#turn;
+      if(t.timed){this.#turned(now,t,undefined);return;} // ends by the wheels' own timer
+      if(t.counter){
+        const measured=this.#counterTurned(now,t,gyro,neck),spent=now-t.from,limit=Math.min(l.turnLongMs,l.counterLimit*1000*t.plan/t.rate);
+        // The wheels told to turn and the body not turning (they only hum: a start too weak with the robot on it): the
+        // gyroscope says so within spinTrustMs, and the turn stops there, the head going back to the face at once
+        // instead of staying turned away from it until the limit (owner, 28 Nov 2026: «non andava nell'ultima prova»).
+        const stalled=measured&&spent>=l.spinTrustMs&&t.angle<l.spinTrust*t.rate*spent/1000;
+        if(stalled)this.#note=`turn stalled: the body did not turn (${Math.round(t.angle*180/Math.PI)} deg in ${spent} ms), the head goes back`;
+        if(stalled||(spent>=l.nudgeMs&&t.angle+t.rate*l.spinLeadMs/1000>=t.plan)||spent>=limit){
+          this.#turn=undefined;this.#movedUntil=now;this.#nextAt=now+l.restMs;
+          const turned=Math.max(0,Math.min(t.size,t.angle));
+          // The head is put where the body really went: against the body by `turned`, not by the plan.
+          const head=t.headFrom!==undefined?t.way*(t.plan-turned):-t.way*turned;
+          return {stop:true,why:'turned',head:Math.abs(head)<2*Math.PI/180?0:head,turned,ms:spent,measured,counter:t.headFrom!==undefined,flipped:!!t.flipped,stalled};
+        }
+        if(now<t.until-l.renewMs||!ready||!allowed)return;
+        const ms=l.spinStretchMs;t.until=now+ms;this.#movedUntil=now+ms;this.#nextAt=now+ms+l.restMs;
+        return {x:0,y:0,z:l.yawToTurn*t.way*t.speed,ms,why:'turn',more:true};
+      }
+      const measured=this.#turned(now,t,spin),want=measured?t.want:t.reckon,spent=now-t.from;
       // Stopped a little before: by the gyroscope its reading's age and the wheels' moment, by the clock one turn of
       // this loop (the next would be past the angle); never before the shortest turn the wheels can make.
       if((spent>=l.nudgeMs&&t.angle+t.rate*(measured?l.spinLeadMs/1000:t.dt)>=want)||spent>=l.turnLongMs){
@@ -187,16 +285,17 @@ export class RoverFollow{
       if(t.angle>=l.searchSmoothTurn||now-t.from>=l.searchSmoothMs){if(!t.over){t.over=true;this.#sweepFails++;}return;}
       if(now<t.until-l.renewMs||!ready||!allowed||!search||seen)return;
       // As fast as the pictures are thought to stand, whatever this rover does at a given speed.
-      if(measured&&t.rate>0)t.speed=Math.round(Math.max(l.searchSmoothLeast,Math.min(l.fastSpeed,t.speed*l.searchSmoothRate/t.rate)));
+      if(measured&&t.rate>0)t.speed=Math.round(Math.max(l.searchSmoothLeast,Math.min(l.turnFastSpeed,t.speed*l.searchSmoothRate/t.rate)));
       t.until=now+l.spinStretchMs;this.#movedUntil=t.until;this.#nextAt=t.until+l.searchRestMs;
       return {x:0,y:0,z:l.yawToTurn*t.way*t.speed,ms:l.spinStretchMs,why:'search',look:true,more:true};
     }
     // Fresh: taken in the last freshMs of this same clock (a time from another clock, or from the future, is not).
     const age=now-(distance?.at??NaN),recent=age>=0&&age<=l.freshMs,fresh=!!distance?.valid&&recent,mm=distance?.mm;
+    if(fresh&&mm>=l.personMinMm&&mm<=l.farMm)this.#personAt=Math.max(this.#personAt,distance.at);
     // Nothing within the sensor's range in front (tof-wire.js: 8190 and the like): the way is free. That the person
     // is far, and not just beside the cone, is known as said above.
     const clear=recent&&!distance.valid&&Number.isFinite(mm)&&mm>l.farMm;
-    if(!seen){this.#farKnown=false;this.#clearSince=undefined;}
+    if(!seen){this.#farKnown=false;this.#clearSince=undefined;this.#heldSince=undefined;}
     else if(fresh){this.#farKnown=mm>=l.farFromMm;this.#clearSince=undefined;}
     else if(clear&&Math.abs(yaw)<=l.fineYaw){this.#clearSince??=now;if(now-this.#clearSince>=l.farDwellMs)this.#farKnown=true;}
     else this.#clearSince=undefined;
@@ -226,18 +325,39 @@ export class RoverFollow{
       return {x:0,y:0,z:l.yawToTurn*this.#side*l.searchSpeed,ms:l.searchMs,why:'search'};
     }
     if(now-seenMs<this.#movedUntil)return; // seen before the body last moved: wait for a look with the body still
-    if(!still)return; // the head is on its way: its yaw is not yet where the face is
+    // The head on its way: its yaw is where it was sent, toward the face. A turn starts at once (owner, 27 Nov 2026:
+    // «se la testa si gira in una direzione, il rover deve già assecondarla»; «la testa si gira in fretta, il rover
+    // arriva in ritardo» and the face was lost); anything else waits for the head to arrive. The gyroscope is not read
+    // while the head moves (mod.js roverSpin): such a turn is reckoned by the clock, at most turnMaxYaw, as before.
+    if(!still&&!(l.turnEarly&&Math.abs(yaw)>l.straightYaw))return;
     if(Math.abs(yaw)>l.straightYaw||(clear&&!this.#farKnown&&Math.abs(yaw)>l.fineYaw)){
       // One move, as wide as the angle asks: by the gyroscope up to turnAllYaw, by the clock up to turnMaxYaw (and
       // never shorter than the shortest turn the wheels can make). The head goes back when it ends («turned» above).
-      const size=Math.abs(yaw),way=Math.sign(yaw),speed=size>=l.turnYaw?l.fastSpeed:l.speed,least=l.turnRate*speed/100*l.nudgeMs/1000;
-      const ms=l.spinStretchMs;rest(ms);
-      this.#turn={from:now,at:now,until:now+ms,angle:0,speed,way,size,want:Math.min(size*l.turnShare,l.turnAllYaw),reckon:Math.max(least,Math.min(size*l.turnShare,l.turnMaxYaw))};
+      // Someone where the head looks (the sensor on the head): without the sensor (no reading at all), as before.
+      if(distance&&!this.#someone(now))return;
+      this.#heldSince=undefined;
+      const size=Math.abs(yaw),way=Math.sign(yaw),speed=size>=l.turnYaw?l.turnFastSpeed:l.turnSpeed,least=l.turnRate*speed/100*l.nudgeMs/1000;
+      // By the clock (the head turning against the body, or on its way): the wheels' own timer ends the turn after
+      // exactly the time the angle takes (owner, 27 Nov 2026, «continua a perdere»: stopped by this loop, which runs
+      // every 0.1–0.2 s, the turns went on past what the head had made up for).
+      const early=!still,reckon=Math.max(least,Math.min(size*l.turnShare,l.turnMaxYaw));
+      const ms=early?Math.max(l.nudgeMs,Math.min(l.spinStretchMs,Math.round(1000*reckon/(l.turnRate*speed/100)))):l.spinStretchMs;rest(ms);
+      this.#turn={from:now,at:now,until:now+ms,angle:0,speed,way,size,early,timed:early,counter:counter&&!early,plan:Math.max(least,Math.min(size*l.counterShare,l.counterMaxYaw)),want:Math.min(size*l.turnShare,l.turnAllYaw),reckon:Math.max(least,Math.min(size*l.turnShare,l.turnMaxYaw))};
       return {x:0,y:0,z:l.yawToTurn*way*speed,ms,why:'turn'};
     }
     if(!far)return;
     if(mm>l.keepMm+l.bandMm&&mm>l.stopMm){this.#drive={from:now};return this.#forward(now,l.driveMs,mm,yaw,false);}
     // Back in short steps as before (nothing looks behind); the camera may look meanwhile.
-    if(fresh&&mm<l.keepMm-l.bandMm){this.#nextAt=now+l.backMs+l.restMs;return {x:0,y:-l.speed,z:0,ms:l.backMs,why:'farther',look:true};}
+    // Not while something comes in fast (owner, 28 Nov 2026: «il gesto della forza non funziona più»): a hand pushed
+    // toward the sensor is the Force (mod.js), and the rover backing off for it made the Force wait for still wheels.
+    if(fresh&&mm<l.keepMm-l.bandMm&&now>=this.#handUntil){this.#nextAt=now+l.backMs+l.restMs;return {x:0,y:-l.speed,z:0,ms:l.backMs,why:'farther',look:true};}
+  }
+  // A distance coming nearer faster than handSpeed (m/s): a hand, not the person; the rover does not back off for
+  // handHoldMs. Fed with every reading by tick.
+  #handUntil=-Infinity;#lastMm;#lastMmAt;
+  #watchHand(now,distance){
+    if(!distance?.valid||!Number.isFinite(distance.mm)||!Number.isFinite(distance.at))return;
+    if(this.#lastMmAt!==undefined&&distance.at>this.#lastMmAt){const speed=(this.#lastMm-distance.mm)/(distance.at-this.#lastMmAt);if(speed>this.#l.handSpeed)this.#handUntil=now+this.#l.handHoldMs;}
+    if(distance.at!==this.#lastMmAt){this.#lastMm=distance.mm;this.#lastMmAt=distance.at;}
   }
 }

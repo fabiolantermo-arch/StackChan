@@ -1,0 +1,20 @@
+# StickC sul rover
+
+Il rover RoverC Pro risponde al robot sulla porta A **solo con lo StickC montato e acceso** (prova del 26 novembre 2026: senza StickC sulla porta A rispondono solo 0x29 e 0x70; appena acceso lo StickC risponde anche 0x38 e le ruote girano dal robot).
+
+- `ponte/`: il programma da tenere sullo StickC. Non comanda niente: G0 e G26 restano con la resistenza interna verso i 3,3 V; la lucina rossa lampeggia ogni 3 secondi. **Dal 29 novembre 2026 dice anche la sua batteria**: legge il suo chip di alimentazione (AXP192, solo lettura) e risponde sugli stessi fili del rover all'indirizzo **0x40** con un pacchetto di 18 byte (formato in `ponte/main/main.c`); il robot lo legge ogni 30 s (`stickc-wire.js`) e l'app lo mostra sotto «Robot collegato.». Sulla seriale (115200) una riga `PONTE: batteria … mV, ACIN … mV, VBUS … mV, carica … mA, scarica … mA` ogni 2 s. Scritto il 29 novembre 2026 alle 12:58; prima lettura sull'USB del Mac: 3,49 V (quasi scarica), 5,19 V in arrivo, in carica a 95 mA. **È uno StickC Plus** (schermo ST7789V2 135×240, batteria 120 mAh). **Sul rover la sua batteria è collegata a quella del rover** (16340, 700 mAh): si carica davvero solo dalla sua USB-C, meglio con il rover spento (col rover acceso il chip dice «in carica» ma i 5 V vengono dalla stessa batteria). **Schermo (29 novembre 2026, scritto alle 14:26):** il tasto «M5» lo accende per 10 s, per il lungo, con percentuale, volt e «in carica» / «carico» / «rover spento»; si accende anche mentre lo StickC dorme. **Rover spento (29 novembre 2026, scritto alle 14:26, il sonno non ancora provato):** lo StickC non si riaccende da solo quando torna la corrente (provato: spento col tasto, rover riacceso, niente). Per questo, senza corrente da fuori per 10 s, non si spegne: dorme (sonno leggero dell'ESP32, la lucina ferma, nessuna risposta sui fili) e ogni 5 s guarda il chip di alimentazione; appena il rover si riaccende riprende da solo (righe `PONTE: … dormo …` e `PONTE: corrente tornata …`). Il chip di alimentazione si legge soltanto. Consumo dormendo non ancora misurato. Con la batteria vuota del tutto il chip lo spegne e serve il tasto.
+- **Carica più veloce (`ponte`, 29 novembre 2026, scelta dell'utente «Carica più veloce»):** sul rover la batteria dello StickC è unita a quella del rover e si carica solo dalla USB-C dello StickC. Ogni carica parte a 100 mA; dopo 2 minuti, se la tensione è salita poco (il pacco grande del rover) passa a 360 mA (circa 2,5 ore invece di 9). Torna a 100 mA se la tensione sale in fretta o fa un salto (StickC tolto dal rover), sopra 4,0 V, con il chip oltre 55 °C. Logica in `ponte/main/charge.h`, prova sul Mac in `ponte/test/charge-test.c`. Sullo schermo «carica veloce». **Non caricare lo StickC da solo fuori dal rover lasciandolo incustodito la prima volta**: la protezione è provata solo in simulazione.
+- `misura-pinza/`: misura della pinza un angolo alla volta. Parte aperta (15); tasto M5 +5 gradi (massimo 90), tasto sul fianco destro subito aperta. Misura del 27 novembre 2026: le dita si toccano a 80.
+- `prova-rover/`: prova diretta del rover dallo StickC (attenzione: **le ruote girano appena lo StickC si accende**). Cerca chi risponde su G0/G26, poi gira come «Prova rover» del robot (30, 0,6 s) tre volte e va avanti e indietro a 50 tre volte.
+
+Compilare (ESP-IDF 6.1 in `work/`, chip ESP32 dello StickC):
+
+```sh
+W="$PWD/work"; cd firmware/stickc/ponte
+IDF_TOOLS_PATH=$W/espressif-tools IDF_PATH=$W/esp-idf-v6.1 IDF_PYTHON_ENV_PATH=$W/espressif-tools/python_env/idf6.1_py3.14_env \
+  bash -c ". $W/esp-idf-v6.1/export.sh >/dev/null && idf.py set-target esp32 && idf.py build"
+```
+
+Scrivere: controllare con `esptool chip-id` che la porta sia lo StickC (ESP32-PICO-D4, porta `cu.usbserial-…`, **non** il robot `cu.usbmodem…`), poi `esptool --chip esp32 --port <porta> -b 115200 write-flash @flash_args` dalla cartella `build`. A 921600 la lettura falliva: usare 115200.
+
+L’orologio che c’era sullo StickC è salvato intero (4 MB) in `private/stickc/stickc-orologio-originale.bin` (fuori da git): si rimette con `write-flash 0 <file>`.

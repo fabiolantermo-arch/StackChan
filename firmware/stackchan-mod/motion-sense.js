@@ -29,6 +29,11 @@
 const DEG=Math.PI/180;
 export const G=9.80665,PITCH_SIGN=1,SENSOR_UP=7*DEG;
 export const HELD_TILT=15*DEG,HELD_MS=300,FALLEN_TILT=50*DEG,FALLEN_MS=500,DOWN_TILT=10*DEG,DOWN_MS=1500;
+// While the rover's own wheels move it, and for half a second after (driven): the body is pushed about and leans for a
+// moment at every start and stop (owner, 29 Nov 2026, exploring: «Mi hanno sollevata, anche senza averla sollevata»,
+// the round ended as «lifted»). Then pushes do not count as a hand (mod.js passes still false), and a tilt must last
+// HELD_DRIVEN_MS to be «held»: a lift tilts the body for longer than a start of the wheels does.
+export const HELD_DRIVEN_MS=1000;
 // «Moved»: gravity off by MOVING_G of itself. Not the turn: the sensor is in the head, and a hand that only touches
 // the head turns it a little on its motors. Seen on the robot (14 Nov 2026, 14:05, owner: «appena la tocco mi dice
 // che bella vista da quassù, anche senza sollevarla»): touched, the turn read up to 179°/s with gravity off by
@@ -75,7 +80,7 @@ export class MotionSense{
   // somebody's hand and not the robot's own motors. posed: the head is held by its motors where the robot thinks it
   // is; otherwise nothing can be said about the tilt (a head with its motors off hangs wherever it was left).
   // Returns 'held', 'fallen', 'down' when the state changes, 'shaken', or nothing.
-  update(acceleration,turn,{pitch=0,slack=0,still=true,posed=true}={},now=0){
+  update(acceleration,turn,{pitch=0,slack=0,still=true,posed=true,driven=false}={},now=0){
     const length=acceleration?size(acceleration):0;if(!(length>0))return undefined;
     const off=Math.abs(length/G-1),turning=turn?size(turn):0;
     this.off=off;this.turn=turning;
@@ -115,7 +120,7 @@ export class MotionSense{
     const before=this.state;
     if(this.#fallSince!==undefined&&now-this.#fallSince>=FALLEN_MS)this.state='fallen';
     else if(this.state==='fallen'){if(steady&&tilt<FALLEN_TILT)this.state='held';} // being picked up: held until it stands quiet
-    else if(this.state==='down'){if((this.#tiltSince!==undefined&&now-this.#tiltSince>=HELD_MS)||hits>=MOVING_HITS)this.state='held';}
+    else if(this.state==='down'){if((this.#tiltSince!==undefined&&now-this.#tiltSince>=(driven?HELD_DRIVEN_MS:HELD_MS))||(!driven&&hits>=MOVING_HITS))this.state='held';}
     if(this.state==='held'&&before!=='down'&&this.#quietSince!==undefined&&now-this.#quietSince>=DOWN_MS)this.state='down';
     if(this.state!==before){if(this.state!=='down')this.#quietSince=undefined;else this.#moves=0;return this.state;}
     return shaken?'shaken':undefined;

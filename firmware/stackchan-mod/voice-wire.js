@@ -27,6 +27,18 @@ export function parseVoiceEvent(text,decode){
     // The agent's tools (src/robot-tools.ts): only the known fields, checked again here.
     case 'robot.tools':return {type:'tools',notice:value.notice===true,room:value.room===true};
     case 'robot.tool':{const command=toolCommand(value);return command?{type:'tool',id:value.id,command}:{type:'ignore'};}
+    // «Cerca la tazza» (find.js, 28 Nov 2026): where the server's model sees the thing in the views of a turn of the head
+    // (tile from 0, x and y 0…1 inside it), nothing (tile null), or why it could not look (a fixed code). id: the
+    // question's (find.js askId), when the service gives it back: a late answer to an earlier question is dropped.
+    case 'robot.find':{
+      const id=Number.isInteger(value.id)&&value.id>0?value.id:undefined;
+      if(value.error!==undefined)return {type:'find',error:['quota','busy','views','no_search'].includes(value.error)?value.error:'vision',id};
+      const at=v=>Number.isFinite(v)?Math.min(1,Math.max(0,v)):.5;
+      // text: the check's description for under the photo (find.js captionText makes it fit the screen's font).
+      return {type:'find',tile:Number.isInteger(value.tile)&&value.tile>=0&&value.tile<8?value.tile:null,x:at(value.x),y:at(value.y),id,...(typeof value.text==='string'&&value.text?{text:value.text.slice(0,120)}:{})};
+    }
+    // «Esplora»: whether the service has a description of the last picture for Robottino to say (explore.js heard).
+    case 'robot.explore':return {type:'explored',said:value.said===true};
     case 'memory.result':return value.error==='invalid_command'?{type:'ignore'}:{type:'memory',ok:!value.error&&!value.result?.error,confirmation:typeof value.result?.confirmation==='string'};
     case 'error':case 'session.error':return {type:'error'};
     default:return {type:'ignore'};
@@ -43,6 +55,8 @@ function toolCommand(value){
     case 'face':return TOOL_FACE.includes(value.expression)?{tool:'face',expression:value.expression}:null;
     case 'dance':return {tool:'dance'};
     case 'see':return {tool:'see'};
+    // «Cerca la tazza»: the thing's name, a few words (src/robot-find.ts cleanObject), shown on the log only.
+    case 'find':{const object=text(value.object,40);return object?{tool:'find',object}:null;}
     // The rover (src/robot-tools.ts muovi_rover): the robot's own directions, 300–3000 ms, or stop.
     case 'rover':return TOOL_ROVER.includes(value.move)&&(TOOL_ROVER_NOW.includes(value.move)||Number.isInteger(value.ms)&&value.ms>=300&&value.ms<=3000)?{tool:'rover',move:value.move,ms:TOOL_ROVER_NOW.includes(value.move)?0:value.ms}:null;
     case 'timer':
@@ -460,6 +474,16 @@ const ROVER_WORD=/^(?:vai|va|vieni|spostati|sposta|muoviti|avanza|arretra|indiet
 const ROVER_FILL=/^(?:un|po'?|poco|pochino|più|piu|a|di|verso|ancora|tutto|tutta|per|favore|ora|adesso|subito|il|rover|le|ruote|me|qui|qua|da|lato|sul|posto|e|pure|dai|the|to|little|bit|please|now)$/u;
 // A little, half way: «chiudi poco la pinza», «chiudi la pinza a metà».
 const GRIP_LITTLE=/(?:^|\s)(?:poco|po'?|pochino|metà|meta|mezzo|piano|leggermente|appena|a little|half|halfway|slightly|gently)(?:\s|$)/u;
+// The call and everything, by voice (owner, 29 Nov 2026: «Quando dico chiudi conversazione deve chiudere la chiamata.
+// Quando dico ferma deve fermare tutto, robot e chiamata»): 'close' ends the call, 'stop' stops what the robot is doing
+// (wheels, exploring, dances, the Force, a search) and ends the call. Only the whole sentence, so that «ferma il rover»
+// (the wheels only) and «non chiudere la conversazione» stay what they were.
+export function callCommand(text){
+  const value=String(text??'').toLowerCase().replace(/[’`]/g,"'").replace(/^(?:ehi|ciao|ok|senti)?\s*robottino[\s,:!]*/u,'').replace(/[.!?,;:]+/gu,' ').replace(/\s+/g,' ').trim().replace(/\s*robottino$/u,'').trim();
+  if(/^(?:ferma|fermati|fermo|ferma tutto|fermati tutto|ferma ferma|fermati fermati|stop|stop tutto|alt)$/u.test(value))return 'stop';
+  if(/^(?:(?:chiudi|chiudere|termina|terminare|finisci|finire|interrompi|interrompere|metti fine a|fine(?: della)?)(?: la| alla)? (?:conversazione|chiamata)|riattacca|puoi chiudere(?: la)? (?:conversazione|chiamata))$/u.test(value))return 'close';
+  return null;
+}
 export function roverCommand(text){
   const value=String(text).toLowerCase().replace(/[’`]/g,"'").replace(/^(?:ehi|ciao|ok|senti)?\s*robottino[\s,:!]*/u,'').replace(/^(?:hey|hi|ok|okay)?\s*robottino[\s,:!]*/u,'').replace(/[.!?,]+/gu,' ').replace(/\s+/gu,' ').trim();
   if(!value||value.split(' ').length>8||/(?:^|\s)(?:non|don't|do not|not)\s/u.test(value))return null;

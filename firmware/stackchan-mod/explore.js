@@ -20,20 +20,35 @@
 //     conversation ends, lifted, a rover that does not answer).
 // Every move is short (moveMs at most) and given again while its stretch lasts: the rover stops by itself when the
 // robot stops giving it (rover-wire.js).
-export const EXPLORE={limitMs:180000,openingMs:1500,forwardMs:[2500,4500],turnMs:[450,1150],backMs:700,escapeMs:[1300,1900],
-  lookWaitMs:5000,lookMaxMs:15000,moveMs:1000,renewMs:500,stillMs:[500,800],lookEveryMs:10000};
+// Shorter stretches since 27 Nov 2026 (owner: «va troppo veloce, si sta muovendo troppo durante l'esplorazione»; were
+// forward 2500–4500, turn 450–1150, escape 1300–1900 ms).
+// The look waits for the description with the head still where it looked (owner, 29 Nov 2026: «Deve iniziare a
+// descriverlo con la testa alzata verso l'oggetto»: after 5 s with no words the round went on and the head came down,
+// and the description came after). The service says when it has the description (told true: the words will come) or
+// nothing new to say (told false: on at once): src/voice-stream.ts robot.explore. sayWaitMs: the words told and not
+// begun by then, on; lookWaitMs: no news at all from the service (was 5000), on; lookMaxMs: never longer (was 15000).
+export const EXPLORE={limitMs:180000,openingMs:1500,forwardMs:[1200,2200],turnMs:[300,700],backMs:700,escapeMs:[900,1300],
+  lookWaitMs:12000,sayWaitMs:6000,lookMaxMs:25000,moveMs:1000,renewMs:500,stillMs:[500,800],lookEveryMs:10000};
+
+export const EXPLORE_YAW_DEG=35;
 
 export class Explore{
   constructor(limits=EXPLORE,random=Math.random){this.limits=limits;this.random=random;this.active=false;}
-  start(now,still=false){
-    Object.assign(this,{active:true,still,from:now,side:this.random()<.5?1:-1,phase:'opening',until:now+this.limits.openingMs,lookFrom:now,lookedAt:-Infinity,spoke:false,looks:0,lastMove:undefined,lastAt:-Infinity});
+  // spin: the rover without its distance sensor (owner, 27 Nov 2026: «deve usare il rover»): never forward (nothing
+  // would see the edge or a wall), only a turn on the spot after each look.
+  start(now,still=false,spin=false){
+    Object.assign(this,{active:true,still,spin:!still&&spin,from:now,side:this.random()<.5?1:-1,phase:'opening',until:now+this.limits.openingMs,lookFrom:now,lookedAt:-Infinity,spoke:false,looks:0,lastMove:undefined,lastAt:-Infinity});
   }
   // Radians: level, 25 degrees up, 50 up, then back down, one height per rover stop.
   get pitch(){return [0,-25,-50,-25][Math.max(0,this.looks-1)%4]*Math.PI/180;}
+  // Radians to the side as well (owner, 29 Nov 2026: «Durante l'esplorazione deve anche girare la testa»): straight,
+  // EXPLORE_YAW_DEG to one side, as far to the other, in turn; with the heights' four that makes twelve different views.
+  // The head comes back straight before every stretch forward (mod.js: the distance sensor is on the head).
+  get yaw(){return [0,EXPLORE_YAW_DEG,-EXPLORE_YAW_DEG][Math.max(0,this.looks-1)%3]*Math.PI/180;}
   stop(){this.active=false;}
   get turn(){return this.side>0?'turnRight':'turnLeft';}
   // Something in front: back, then a wide turn.
-  blocked(now){return this.active?this.#enter('back',now,this.limits.backMs):undefined;}
+  blocked(now){return this.active&&!this.spin?this.#enter('back',now,this.limits.backMs):undefined;}
   // One turn of the robot. ctx: {speaking} (Robottino is saying something). Returns undefined, {end:why},
   // {move:name,ms} (a move of rover-wire.js MOVES, or 'stop'), or {look:true} (take the picture now).
   step(now,ctx={}){
@@ -44,9 +59,10 @@ export class Explore{
     switch(this.phase){
       case 'opening':
       case 'look':{
-        // Waiting for the words: they started and ended, or never came, or took too long.
-        const waited=now-this.lookFrom,done=this.spoke?!ctx.speaking:waited>=(this.phase==='opening'?L.openingMs:L.lookWaitMs);
-        if(done||waited>=L.lookMaxMs)return this.still?this.#enter('turn',now,this.#pick(L.stillMs)):this.#enter('forward',now,this.#pick(L.forwardMs));
+        // Waiting for the words: they started and ended, or nothing new to say, or never came, or took too long.
+        const waited=now-this.lookFrom,opening=this.phase==='opening';
+        const done=this.spoke||(!opening&&this.told===false)?!ctx.speaking:!opening&&this.told===true?now-this.toldAt>=L.sayWaitMs:waited>=(opening?L.openingMs:L.lookWaitMs);
+        if(done||waited>=L.lookMaxMs)return this.still?this.#enter('turn',now,this.#pick(L.stillMs)):this.spin?this.#enter('turn',now,this.#pick(L.turnMs)):this.#enter('forward',now,this.#pick(L.forwardMs));
         return undefined;
       }
       case 'forward':return now>=this.until?this.#enter('turn',now,this.#pick(L.turnMs)):this.#move('forward',now);
@@ -56,10 +72,13 @@ export class Explore{
         if(ctx.speaking)return undefined;
         if(now<this.until)return this.#move(this.turn,now);
         if(now-this.lookedAt<L.lookEveryMs)return undefined; // too soon for the server's quota: wait, still
-        this.phase='look';this.lookFrom=this.lookedAt=now;this.spoke=false;this.looks++;this.lastMove=undefined;return {look:true};
+        this.phase='look';this.lookFrom=this.lookedAt=now;this.spoke=false;this.told=undefined;this.looks++;this.lastMove=undefined;return {look:true};
     }
     return undefined;
   }
+  // The service about the last picture (mod.js, voice-device.js explored): said true, a description is on its way to
+  // Robottino's voice; false, nothing new (or no answer from the model). Only for the look going on.
+  heard(said,now){if(this.active&&this.phase==='look'&&this.told===undefined){this.told=said===true;this.toldAt=now;}}
   #pick([low,high]){return Math.round(low+this.random()*(high-low));}
   #enter(phase,now,ms){
     this.phase=phase;this.until=now+ms;this.lastMove=undefined;
